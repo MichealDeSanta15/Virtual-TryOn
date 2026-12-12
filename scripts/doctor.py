@@ -14,7 +14,17 @@ def diagnose():
     report={"python":sys.version,"platform":platform.platform(),"models":{},"packages":{},"warnings":[]}
     for package in ['torch','torchvision','diffusers','transformers','accelerate','aiortc','opencv-python']:
         try: report['packages'][package]=importlib.metadata.version(package)
-        except importlib.metadata.PackageNotFoundError: report['packages'][package]='NOT INSTALLED'
+        except importlib.metadata.PackageNotFoundError:
+            # Either distribution provides `cv2`; the server installs the headless
+            # one, a laptop may have the desktop build. Report whichever is there.
+            if package == 'opencv-python':
+                try:
+                    report['packages']['opencv-python']=('headless '
+                        + importlib.metadata.version('opencv-python-headless'))
+                    continue
+                except importlib.metadata.PackageNotFoundError:
+                    pass
+            report['packages'][package]='NOT INSTALLED'
     try:
         import torch
         report['cuda_available']=torch.cuda.is_available()

@@ -101,7 +101,11 @@ class Storage:
         return self.path(key).read_bytes()
 
     def image(self, key):
-        return Image.open(self.path(key)).convert("RGB")
+        # Same normalisation the catalogue and the engine used to get from
+        # `load_rgb(path)`: EXIF orientation applied, transparency flattened onto
+        # white. Keeping it here means switching the backend cannot change a pixel.
+        with Image.open(self.path(key)) as opened:
+            return to_rgb_white(ImageOps.exif_transpose(opened))
 
     def save(self, image):
         with self.lock:
@@ -155,7 +159,8 @@ class PostgresStorage:
         return bytes(self._row(key)["body"])
 
     def image(self, key):
-        return Image.open(BytesIO(self.read(key))).convert("RGB")
+        with Image.open(BytesIO(self.read(key))) as opened:
+            return to_rgb_white(ImageOps.exif_transpose(opened))
 
     def save(self, image):
         body = encode_png(image)
