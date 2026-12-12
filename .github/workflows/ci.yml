@@ -1,0 +1,111 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+# The test suite is CPU-only by design: the engine's GPU path is exercised by
+# scripts/doctor.py and scripts/tryon.py on real hardware, while the tests cover
+# geometry, masking, catalog filters, API contracts, and the built frontend.
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: System libraries for OpenCV
+        run: sudo apt-get update && sudo apt-get install -y libgl1 libglib2.0-0
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          # CPU torch: the tests never touch CUDA, and the CUDA wheel is several
+          # gigabytes of download for no coverage.
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r requirements-dev.txt -r requirements-catalog.txt -r requirements-ai.txt
+
+      - name: Type-check and build the frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+
+      # Deliberately after the build: several tests assert against the shipped
+      # bundle (no third-party hosts, the pose worker is a classic script, the
+      # self-hosted fonts exist), which only means anything once it is built.
+      - name: Tests
+        run: python -m pytest -q
+
+      - name: Verify the store registry still resolves
+        # Network-dependent and therefore allowed to fail: a storefront being
+        # down must not turn a green build red, but the log says which one.
+        continue-on-error: true
+        run: python scripts/verify_sources.py
+
+  # The deploy artefact is a Dockerfile, so it is built on every push rather
+  # than promised in a doc. This runs the image with no GPU and no weights and
+  # checks it is honest about that, then exercises the account path end to end.
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the web-tier image
+        run: docker build -t form-tryon .
+
+      - name: Boot it and check the contract
+        run: |
+          docker run -d --name form -p 8000:8000 \
+            -e EDGEAI_TOKEN=ci-operator-token-123456 \
+            -e EDGEAI_ALLOW_SIGNUP=1 \
+            -v /tmp/form-data:/data \
+            form-tryon
+          for i in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:8000/health >/dev/null; then break; fi
+            sleep 2
+          done
+          echo "--- health ---"
+          curl -fsS http://127.0.0.1:8000/health
+          echo
+          echo "--- signed out: status must be refused, config must be public ---"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/api/status)" = "401"
+          curl -fsS http://127.0.0.1:8000/api/auth/config
+          echo
+          echo "--- no weights: the status must say so, not pretend ---"
+          curl -fsS -H 'Authorization: Bearer ci-operator-token-123456' \
+            http://127.0.0.1:8000/api/status | tee /tmp/status.json
+          python - <<'PY'
+          import json
+          s = json.load(open('/tmp/status.json'))
+          assert s['models_present'] is False, s
+          assert s['identity']['kind'] == 'operator', s
+          print('honest about missing weights')
+          PY
+          echo "--- register, then read identity back ---"
+          TOKEN=$(curl -fsS -X POST http://127.0.0.1:8000/api/auth/register \
+            -H 'Content-Type: application/json' \
+            -d '{"email":"ci@example.com","password":"correct horse battery","name":"CI"}' \
+            | python -c 'import json,sys;print(json.load(sys.stdin)["token"])')
+          curl -fsS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8000/api/auth/me
+          echo
+          echo "--- logout revokes the session it was given ---"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+            -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8000/api/auth/logout)" = "200"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
+            http://127.0.0.1:8000/api/auth/me)" = "401"
+          echo "session revoked on logout"
+          docker logs form | tail -20
+          docker rm -f form

@@ -45,7 +45,13 @@ def test_strict_feed_price(value, expected):
 
 def test_currency_is_verified_not_assumed():
     assert storefront_currency('Shopify.currency = {"active":"INR","rate":"1.0"};') == 'INR'
-    for text in ['<html>captcha</html>', 'Shopify.currency = {"active":"USD"};']:
+    # Any currency with a known reference rate is accepted; the price is converted
+    # and labelled approximate rather than silently treated as INR.
+    assert storefront_currency('Shopify.currency = {"active":"USD"};') == 'USD'
+    # A missing or unknown currency is still refused: no guessing.
+    for text in ['<html>captcha</html>',
+                 'Shopify.currency = {"active":"XYZ"};',
+                 'Shopify.currency = {"active":"XXX"};']:
         with pytest.raises(ValueError): storefront_currency(text)
 
 
@@ -94,7 +100,9 @@ def test_unsafe_handle_photo_currency_rejected(raw):
     assert image_url('https://cdn.shopify.com.evil.test/x') is None
     assert image_url('https://127.0.0.1/image') is None
     assert image_url('//cdn.shopify.com/test?width=5000').endswith('width=1024')
-    assert parse_product(raw,'nobero','USD','now') is None
+    assert parse_product(raw,'nobero','USD','now') is None   # unsafe handle still rejected
+    assert parse_product({**raw, 'handle':'cotton-shirt'},'nobero','USD','now') is not None
+    assert parse_product({**raw, 'handle':'cotton-shirt'},'nobero','XYZ','now') is None
     assert allowed_url('https://www.femmella.com/products/test')
 
 
@@ -162,7 +170,7 @@ class FeedTransport:
         self.calls.append(url)
         if '/products.json?' in url: return 200,json.dumps({'products':[self.raw]}).encode(),url
         return 200,b'Shopify.currency = {"active":"INR"};',url
-    async def download_image(self,url):
+    async def download_image(self,url,**kw):
         self.downloads.append(url)
         p=self.tmp_path/'photo.png';Image.new('RGB',(100,150)).save(p)
         return str(p)
@@ -259,4 +267,29 @@ def test_orchestrator_isolates_one_failed_store(pipe, monkeypatch):
     report=pipe.search_report('shirt','5000')
     assert len(report['products'])==1 and report['products'][0]['source']=='nobero'
     assert next(s for s in report['sources'] if s['source']=='nonasties')['status']=='error'
-    assert len(report['sources'])==4
+    # One status per default source. The registry is the source of truth, so this
+    # tracks store additions instead of hard-coding a number that silently rots.
+    assert len(report['sources'])==len(DEFAULT_SOURCES)
+
+
+def test_live_search_streams_usable_products_before_it_finishes(pipe, monkeypatch):
+    """A slow store must not hide the products the fast stores already found."""
+    from clothing_pipeline.scraper.shopify import PublicFeedScraper
+    p=seed(pipe,'Streamed Shirt')
+    async def scrape(self,query):
+        rows=[p] if self.source_name=='nobero' else []
+        self.status.update(status='ok' if rows else 'empty',usable=len(rows))
+        return rows
+    monkeypatch.setattr(PublicFeedScraper,'scrape',scrape)
+    updates=[]
+    pipe.search_report('shirt','5000',progress=updates.append)
+    partials=[u['partial'] for u in updates
+              if isinstance(u,dict) and u.get('stage')=='live_partial']
+    assert partials, 'a live search must publish snapshots while it runs'
+    streamed=[item for partial in partials for item in partial['products']]
+    assert streamed and all(item['id']==p.id for item in streamed), \
+        'streamed rows need database ids so thumbnails can load mid-search'
+    assert all(partial['stores_total']==len(DEFAULT_SOURCES) for partial in partials)
+    # Every store reports exactly once, and the snapshot count only grows.
+    counts=[len(partial['sources']) for partial in partials]
+    assert counts==sorted(set(counts)) and counts[-1]==len(DEFAULT_SOURCES)

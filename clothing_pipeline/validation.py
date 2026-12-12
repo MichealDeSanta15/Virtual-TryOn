@@ -1,6 +1,7 @@
 """Shared parsing and image contracts. No fake garments or invented prices."""
 import re
 import math
+import threading
 from pathlib import Path
 from io import BytesIO
 from PIL import Image, ImageOps
@@ -87,3 +88,37 @@ def verify_local_image(path, root=None):
     if not p.is_file() or p.stat().st_size > 12*1024*1024:
         raise ValueError('Product image is missing or too large')
     return normalized_image(p.read_bytes())
+
+
+# Every candidate was re-decoded on every search, so refining a filter or
+# changing the sort spent seconds reopening hundreds of photos. The answer only
+# depends on the file's identity, so remember it against (path, size, mtime).
+_VALIDATED: dict = {}
+_VALIDATE_LOCK = threading.Lock()
+_VALIDATE_MAX = 20000
+
+
+def verify_local_image_cached(path, root=None):
+    """Boolean form of `verify_local_image`, memoised and safe to call in a loop."""
+    p = Path(path).resolve()
+    if root and not p.is_relative_to(Path(root).resolve()):
+        return False
+    try:
+        stat = p.stat()
+    except OSError:
+        return False
+    key = (str(p), stat.st_size, stat.st_mtime_ns)
+    with _VALIDATE_LOCK:
+        cached = _VALIDATED.get(key)
+    if cached is not None:
+        return cached
+    try:
+        verify_local_image(p, root)
+        ok = True
+    except (OSError, ValueError):
+        ok = False
+    with _VALIDATE_LOCK:
+        if len(_VALIDATED) >= _VALIDATE_MAX:
+            _VALIDATED.clear()
+        _VALIDATED[key] = ok
+    return ok

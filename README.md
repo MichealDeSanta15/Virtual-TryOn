@@ -3,16 +3,33 @@
 **Member 3 delivery: phone camera, diffusion try-on, optimization and integration.**
 Target: **Windows · RTX 5060 8 GB · academic/non-commercial use**.
 
+**Portrait camera update:** [Phone orientation, preview and capture](docs/CAMERA_ORIENTATION.md).
+Rotate the actual camera pixels consistently for the monitor and captured person image;
+already-portrait frames are not double-rotated by the portrait modes.
+
 **Garment / dress update:** [Garment-only reference preparation and sleeve masks](docs/GARMENT_AND_DRESS_FIX.md).
 Selecting/uploading a model-worn reference now extracts clothing on CPU, offers a keep/erase
 editor and requires review before studio generation. No new weights required.
 
-**Free live catalog update:** [Install the live-first scraper](docs/LIVE_CATALOG.md).
-Fresh public-feed searches from No Nasties, Femmella, Nobero and The Summer House;
-real garment photos feed into the existing try-on flow. No API key or paid provider.
-Run `scripts/setup_catalog.ps1`; no GPU/model reinstallation or Chromium needed for
-the default stores. Live failures never silently return saved products.
+**Free live catalog:** [18 verified storefronts, INR + USD](docs/LIVE_CATALOG.md).
+Live public-feed search across No Nasties, Femmella, Nobero, Snitch, Suta, House of
+Rare, Aachho, Salt Attire, Andamen, Everlane, Allbirds and more — real garment
+photos feed straight into try-on. No API key, no paid proxy, no account.
+`scripts/verify_sources.py` re-probes the registry; the allowlist, filter
+vocabulary and UI all derive from one declarative store list.
 [Full catalog/API guide](docs/CATALOG_INTEGRATION.md).
+
+**Streaming live search:** a live scan publishes products as each storefront
+finishes instead of waiting for the slowest one, so the grid fills within
+seconds of pressing search. Image transfers are paced per retailer rather than
+per shared CDN host, and validating a photo is memoised, so refining a filter or
+changing the sort re-queries the saved catalog instead of re-reading the feeds.
+Details in [docs/LIVE_CATALOG.md](docs/LIVE_CATALOG.md).
+
+**AR + new UI:** the studio is now a Vite + React + Three.js app in `frontend/`,
+built into `edgeai/web/dist` and served by the existing Python service. It adds a
+**pose-anchored AR mirror** (MediaPipe in the browser, 2D garment warp at video
+rate) alongside the diffusion studio. Camera frames never leave the device.
 
 **GPU/dress update:** [GPU residency and dress-mask controls](docs/SPEED_AND_DRESSES.md).
 Use `$env:EDGEAI_MEMORY="staged"` before startup for whole-model phase offload;
@@ -23,6 +40,77 @@ controls and a 576×768/35-step Dress detail preset are available.
 > The CPU/API/WebRTC tests run here; GPU inference, Windows installation, physical phone
 > pairing and visual realism still require validation on your machine. No fabricated
 > try-on images or synthetic performance claims are included.
+
+## Three speeds, one service
+
+The product answers the same question — *what would this look like on me?* — at three
+latencies, and each one is honest about what it is.
+
+| Mode | Latency measured here | What produces the pixels |
+| --- | --- | --- |
+| **Mirror** (`/mirror`, browser) | render at display rate; pose up to 30 Hz | MediaPipe pose in a Web Worker warps the garment through a 12×18 mesh with a small WebGL shader. 2D, not cloth physics. |
+| **Studio** (`/studio`, your GPU) | 20–35 s per still | CatVTON garment-conditioned diffusion, draft 384×512/20 → quality 768×1024/50. |
+| **Showcase** (Discover hero) | animation frame | Three.js, no inference. |
+
+Two properties hold across all three:
+
+* **Nothing leaves the device.** The pose model, the WASM runtime and the fonts are
+  served by this service, so the mirror works on a trusted LAN with no internet. A test
+  fails the build if any bundle, stylesheet or font loads from a third-party host.
+* **A failure is reported, never papered over.** There is no mock engine, no pasted
+  clothing and no placeholder image. If the GPU, the weights or the moderation model
+  says no, the job fails with a message that names the reason.
+
+Details worth knowing:
+
+* **Pose inference runs off the main thread.** It was measured pinning the mirror to
+  5 fps; moving it into a classic Web Worker (MediaPipe loads its WASM with
+  `importScripts`, which module workers refuse) put the app's own frame work at
+  4–14 ms. A slow device now pays with pose rate, not frame rate.
+* **Garments are cut out of their product photo.** Store images are shot on white;
+  drawing one straight onto the body quad renders a white card floating over the
+  person. The matte flood-fills the backdrop from the border, so a white stripe printed
+  inside the garment survives, then crops to the content box.
+* **The moderation model scores the composited image**, not the raw diffusion decode.
+  The raw decode is letterboxed and un-composited and was measured clearing the
+  decision boundary by 0.003 on a benign try-on — which produced a rejected render that
+  used to be shipped as a success.
+
+## Public hosting
+
+The mirror and the catalogue are pure browser + static assets. The Studio needs an
+NVIDIA GPU, which is not free at any useful size, so a public deployment is really two
+pieces:
+
+1. **Web tier** — the bundle plus the catalog and account API, as a container. No GPU.
+2. **Studio tier** — your own machine, reached over HTTPS.
+
+`Dockerfile` builds the web tier, and CI builds and boots it on every push so the
+artifact cannot rot. `docs/DEPLOY.md` has the environment table, the hosts that
+actually work on a free plan, and what is still missing before strangers arrive.
+
+There are two credentials:
+
+* `EDGEAI_TOKEN`, printed at startup, is the **operator** credential. It belongs to the
+  machine's owner, is exempt from rate limits, and owns the files under
+  `data/assets/` that predate accounts. Pair it in the browser through
+  `sessionStorage` — never a URL, a log or a cookie.
+* **Accounts** are for everyone else. `POST /api/auth/register` takes an email and a
+  password of at least 10 characters, returns a session token once, and stores only a
+  scrypt hash of the password and a SHA-256 digest of the token. Each account gets its
+  own asset directory, its own looks and favourites, and its own hourly budget. One
+  account cannot read another's assets or jobs: a foreign asset key is simply missing,
+  and a foreign job is "unknown", not "forbidden".
+
+Set `EDGEAI_ALLOW_SIGNUP=0` to close registration and run a private box, and
+`EDGEAI_LIMITS="render=40,search=30"` (or `off` on a trusted LAN) to change the hourly
+budgets. Credential attempts stay bounded even with `off`, because unlimited scrypt is a
+denial-of-service on the machine.
+
+The accounts store is a single SQLite file (`data/users.db`). It is deliberately small
+and local: it is not OAuth, not email-verified, and not a replacement for a managed
+identity provider. What it does fix is the previous model, where one leaked string
+granted access to every other person's uploads.
 
 ## What is included
 
@@ -117,6 +205,11 @@ See [architecture and limitations](docs/ARCHITECTURE.md).
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
+GitHub Actions runs the same suite on every push (`.github/workflows/ci.yml`): it
+type-checks and builds the frontend first, then runs the tests, because several of them
+assert against the built bundle rather than the source. The suite is CPU-only; the GPU
+path is covered by `scripts/doctor.py` and `scripts/tryon.py` on real hardware.
+
 See [verification report](docs/VERIFICATION.md) for precisely what was and was not tested.
 The test-only engine double exists exclusively under `tests/`, never in the application.
 
@@ -126,18 +219,23 @@ The test-only engine double exists exclusively under `tests/`, never in the appl
 main.py                     local service entry point
 camera_receiver.py          compatible camera imports
 tryon_engine.py             direct Python integration API
+frontend/                   Vite + React + Three.js UI (built into edgeai/web/dist)
+frontend/src/ar/            pose worker, garment matte, 2D warp, WebGL compositor
+clothing_pipeline/          18-store registry, scraper, filters, FX, attribute scoring
 edgeai/camera.py             thread-safe latest frame + OpenCV reconnect
 edgeai/webrtc.py             WebRTC video receiver
-edgeai/engine.py             actual CatVTON inference and postprocessing
+edgeai/engine.py             actual CatVTON inference, moderation and postprocessing
+edgeai/catalog.py            catalogue service: search, product images, looks
 edgeai/masking.py            category-aware parsing + protected regions
 edgeai/imaging.py            reversible geometry and exact outside-mask preservation
 edgeai/worker.py             one active / one pending job and status
-edgeai/server.py             authenticated local HTTP API
+edgeai/memory.py             whole-model phase placement for an 8 GB GPU
+edgeai/server.py             authenticated local HTTP API + SPA hosting
 edgeai/client.py             teammate HTTP client
-edgeai/web/                  testing studio + phone publisher
+edgeai/web/                  built SPA, vendored pose model/WASM, phone publisher
 edgeai/vendor/catvton/       minimal attributed upstream inference implementation
 examples/                   Qt bridge, scraper contract, direct API example
-scripts/                    Windows setup, model download, doctor, benchmark, pose
+scripts/                    Windows setup, model download, doctor, benchmark, vendors
 models.lock.json            pinned model revisions and selected files
 ```
 

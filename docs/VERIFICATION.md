@@ -172,3 +172,97 @@ passed. Compileall and both JS syntax checks passed.
 No new GPU diffusion/Windows execution or dress-fidelity test was performed. See
 `GARMENT_AND_DRESS_FIX.md` and `garment-preparation-verification.json`. The source
 reference/editor images used in testing are not included in the source archives.
+
+
+## Follow-up: AR mirror, live catalog and end-to-end GPU verification
+
+**163 tests pass.** This build ran the RTX 5060 Laptop GPU path for real, so several
+items in "Not executed / not verified" above are now executed for this machine only —
+they remain unverified on other hardware.
+
+Executed:
+
+- **Diffusion on hardware.** CatVTON draft (384×512, 20 steps) on a 600×853 portrait:
+  19.7 s diffusion, 26.1 s total, 1.81 GB peak allocated in `staged` mode. Output
+  inspected visually: the selected garment is rendered on the subject with the
+  background, face, hands and trousers preserved. Balanced and quality presets were not
+  run to completion.
+- **Garment extraction.** The CPU clothes parser produced a clean garment-only cutout
+  (32.15% of source pixels retained) with a review warning, and category binding was
+  enforced by the API on submission.
+- **AR mirror in a real browser.** MediaPipe pose, 33 landmarks per frame, in a Web
+  Worker. Zero third-party requests (model and WASM served by the service). The garment
+  is cut out of its product photo, warped to the shoulder/hip quad and shaded, and the
+  composited canvas was checked visually.
+- **Mirror performance.** Pose inference on the main thread pinned the mirror to **5 fps**
+  with the same WebGL path; blocking the pose assets restored **61 fps**; the app's own
+  animation-frame callback measured **p50 6.1 ms / max 13.5 ms**, so the drawing was
+  never the bottleneck. After moving detection into a worker, frame callbacks were
+  **p50 4.7 ms / max 13.8 ms** and the render ran at display rate.
+
+Defects found and fixed during this verification:
+
+- **Every rejected render was shipped as a success.** The upstream safety checker
+  replaced a flagged image with an `NSFW.jpg` placeholder and returned normally, so the
+  studio displayed "Try-on complete" above that card. A benign shirt try-on reproduced
+  it: the raw latent decode cleared the decision boundary by **+0.0039**, while the
+  composited image scored **−0.0137**. bfloat16 versus float32 changed nothing, so it
+  was not a precision bug. Moderation now scores the composited image in the engine and
+  raises; the job fails with a message that names the safety filter.
+- **Garments rendered as white cards.** Catalog photos are shot on white, so drawing one
+  onto the body quad produced a white rectangle. Fixed with a border flood-fill matte
+  plus content crop.
+
+Still not verified:
+
+- Email verification, password reset by mail, OAuth, or any hosted identity provider.
+  Accounts are a local email + password store; sessions are bearer tokens in
+  `sessionStorage`.
+- Browsers other than Chromium, physical phones, HTTPS certificate trust.
+- Diffusion quality on lower-body garments and dresses, and the balanced/quality presets.
+- Timing on any GPU other than this laptop RTX 5060, and thermal throttling over long runs.
+
+## Follow-up: faster solver, scroll runway, render progress and accounts
+
+**184 tests pass** (up from 163). The engine numbers below were measured on the same
+RTX 5060 Laptop GPU, `staged` offload and `channels_last` on.
+
+- **Solver.** DDIM replaced with DPM-Solver++ 2M Karras and the preset step counts
+  retuned to match. Balanced 15.71 s → **11.41 s**, dress 20.27 s → **13.24 s**,
+  quality 65.69 s → **36.49 s**, draft 4.71 s → **4.21 s**. A side-by-side of
+  `ddim-balanced` and `dpmpp-balanced` at the same seed and resolution showed no
+  visible quality loss; both reproduced the garment's printed graphic correctly. The
+  switch is safe here because this diffusers build keeps `init_noise_sigma == 1.0` and
+  leaves `scale_model_input` a no-op for both solvers, so latent preparation is
+  unchanged. `EDGEAI_SCHEDULER` selects `dpmpp` (default), `unipc` or `ddim`.
+- **Live render progress.** The denoising loop reports every step through
+  `pipeline.step_callback` → `engine.step_callback` → the worker's `partial`
+  snapshot. Observed in a real browser render: `3/18 → 6/18 → 11/18 → 16/18 → 18/18`,
+  then `Compositing`, then the result. The Studio draws those numbers; it is not a
+  timer.
+- **Scroll runway.** The Discover page opens on a pinned 300vh section that swaps
+  garments as you scroll. Cutouts are made in the browser from the same matte the AR
+  mirror uses, so nothing new is fetched to lay out the page. Verified at 1440×1000 and
+  390×844 with 0 px horizontal overflow and no page errors.
+- **Accounts.** `scrypt` password hashes and SHA-256 session digests in a local SQLite
+  file; per-account asset directories, looks, favourites, job records and hourly
+  budgets. Verified by test: a second account gets 404 for another's asset key and
+  another's job id (not 403 — the job must not be confirmed to exist), and
+  `/api/session` clears only the caller's files. Verified in the browser: register →
+  chip shows the account and its remaining renders → reload keeps the session → sign
+  out returns to the sign-in form.
+
+## Follow-up: portrait camera orientation
+
+Added 16 passing camera-orientation tests and an actual browser/API check with a
+synthetic sideways test frame (768×512). Preview and saved capture/editor both became
+512×768 portrait without CSS rotation, stretching or cropping. Source-mode reset,
+remembered preference, mobile width and no JS errors were verified. The synthetic
+camera fixture is not a production source and is excluded from source archives.
+
+At the time, the Linux sandbox result was **137 passed, 2 skipped, 1 warning**. Torch
+was not installed in that sandbox instance: the offload-runtime module and one
+staged-placement test were skipped. Earlier GPU/memory checks are historical, not rerun
+there. No physical phone/Windows camera or GPU inference test was performed in that run.
+Compilation and both JavaScript syntax checks passed. See `CAMERA_ORIENTATION.md`
+and `camera-orientation-verification.json` for details and physical-rotation limits.

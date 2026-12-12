@@ -1,8 +1,13 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 import os
 
 ROOT = Path(__file__).resolve().parents[1]
+
+# What one account may spend per hour. The operator token is exempt. Diffusion is
+# the one that matters: 40 stills an hour already saturates a single GPU.
+HOUR_LIMITS = {"render": 40, "prepare": 80, "mask": 120, "upload": 240,
+               "search": 30, "credential": 30}
 
 @dataclass(frozen=True)
 class Settings:
@@ -17,6 +22,15 @@ class Settings:
     memory_mode: str | None = None
     offline: bool = True
     max_upload_mb: int = 15
+    # Denoising solver. DDIM needs 30-50 steps to resolve detail; the higher-order
+    # multistep solvers reach the same result in roughly half the steps, which is
+    # the difference between a ~30 s and a ~15 s still at 768x1024.
+    scheduler: str = "dpmpp"
+    # Accounts. The operator token still works; these gate who else may join and
+    # how much of the GPU they can take. Zero disables a limit entirely.
+    allow_signup: bool = True
+    unlimited: tuple = ()
+    hourly_limits: dict = field(default_factory=lambda: dict(HOUR_LIMITS), compare=False)
 
     @property
     def effective_memory_mode(self):
@@ -34,9 +48,32 @@ class Settings:
             mode = ('sequential' if legacy == '1' else 'resident') if legacy is not None else 'staged'
         if mode not in ('staged', 'sequential', 'resident'):
             raise ValueError('EDGEAI_MEMORY must be staged, sequential or resident')
+        scheduler = (os.getenv('EDGEAI_SCHEDULER') or 'dpmpp').lower()
+        if scheduler not in ('dpmpp', 'unipc', 'ddim'):
+            raise ValueError('EDGEAI_SCHEDULER must be dpmpp, unipc or ddim')
+        # EDGEAI_LIMITS="render=40,search=30" or "off" for a trusted LAN.
+        limits = dict(HOUR_LIMITS)
+        raw_limits = (os.getenv('EDGEAI_LIMITS') or '').strip()
+        if raw_limits:
+            if raw_limits.lower() in ('off', 'none', 'unlimited'):
+                limits = {}
+            else:
+                limits = {}
+                for part in raw_limits.split(','):
+                    if not part.strip():
+                        continue
+                    name, _, value = part.partition('=')
+                    name = name.strip()
+                    if name not in HOUR_LIMITS:
+                        raise ValueError(f'EDGEAI_LIMITS: unknown action {name!r}')
+                    if not value.strip().isdigit():
+                        raise ValueError(f'EDGEAI_LIMITS: {name} needs a whole number')
+                    limits[name] = int(value)
+        allow_signup = (os.getenv('EDGEAI_ALLOW_SIGNUP') or '1').lower() not in ('0', 'false', 'no', 'off')
         return cls(model_dir=Path(os.getenv("EDGEAI_MODELS", ROOT / "models")),
                    data_dir=Path(os.getenv("EDGEAI_DATA", ROOT / "data")),
-                   offload=mode != "resident", memory_mode=mode)
+                   offload=mode != "resident", memory_mode=mode, scheduler=scheduler,
+                   allow_signup=allow_signup, hourly_limits=limits)
 
     def prepare_environment(self):
         # Set before importing transformers / huggingface_hub.
@@ -47,5 +84,8 @@ class Settings:
             os.environ["TRANSFORMERS_OFFLINE"] = "1"
 
 CATEGORIES = ("upper", "lower", "overall")
-PRESETS = {"draft": (384, 512, 20), "balanced": (512, 768, 30),
-           "quality": (768, 1024, 50), "dress": (576, 768, 35)}
+# Step counts are paired with the solver, not chosen in isolation. These are
+# tuned for the DPM-Solver++ 2M Karras default; with EDGEAI_SCHEDULER=ddim they
+# are too few and detail is lost, so raise them if you switch back.
+PRESETS = {"draft": (384, 512, 14), "balanced": (512, 768, 18),
+           "quality": (768, 1024, 24), "dress": (576, 768, 20)}

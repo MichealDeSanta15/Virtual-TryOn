@@ -20,6 +20,33 @@ class TryOnResult:
     condition: Image.Image | None = None
 
 
+class SafetyRejected(RuntimeError):
+    """The moderation model refused the render, so no image was produced."""
+
+
+def safety_rejected(pipeline, image) -> bool:
+    """True when the moderation model rejects the image the user would see.
+
+    CatVTON ships a safety checker that swaps a placeholder card into the output
+    and still returns success, which lets a refused render be reported as a
+    finished try-on. This runs the same model but leaves the decision with the
+    caller, which fails the job instead of shipping something fake.
+
+    It is deliberately scored on the *composited* image. The checker inside the
+    pipeline scores the raw latent decode - letterboxed and not yet layered over
+    the person - and a benign shirt try-on was measured landing 0.003 above the
+    decision boundary there, while the composited image scored comfortably below
+    it. Moderation should judge what is actually shown.
+    """
+    if getattr(pipeline, 'safety_checker', None) is None:
+        return False
+    placement = getattr(pipeline, 'placement', None)
+    if placement is not None:
+        placement.activate('safety')
+    _, flags = pipeline.run_safety_checker(image=[np.asarray(image)])
+    return bool(any(flags or []))
+
+
 class TryOnEngine:
     def __init__(self, settings=None):
         self.settings = settings or Settings.from_env()
@@ -28,6 +55,9 @@ class TryOnEngine:
         self.parser = ClothingParser(self.settings.model_dir)
         self.lock = threading.Lock()
         self.load_seconds = None
+        self.scheduler_name = None
+        self.scheduler_fallback = False
+        self.channels_last = False
 
     def load(self):
         """Call under engine.lock. Pipeline is loaded once, not on every frame."""
@@ -60,6 +90,21 @@ class TryOnEngine:
         pipe.vae.enable_tiling()
         pipe.unet.eval()
         pipe.vae.eval()
+        self._apply_scheduler(pipe)
+        # Fixed shapes per preset, so let cuDNN search instead of re-tuning.
+        torch.backends.cudnn.benchmark = True
+        # Channels-last is a memory layout, not a different computation: the same
+        # convolutions run, they just do not pay for layout conversions.
+        try:
+            pipe.unet.to(memory_format=torch.channels_last)
+            self.channels_last = True
+        except Exception:
+            self.channels_last = False
+        # The checker is constructed (and registered with the memory placement)
+        # because the engine uses it, but the pipeline's own pass would replace a
+        # flagged render with a placeholder and still report success. Moderating
+        # the composited image is the engine's job - see safety_rejected().
+        pipe.skip_safety_check = True
         if mode == "sequential":
             from accelerate import cpu_offload
             # Sequential submodule hooks; slower but bounds GPU residency.
@@ -72,6 +117,38 @@ class TryOnEngine:
             pipe.device = "cuda"
         self.pipeline = pipe
         self.load_seconds = time.perf_counter() - start
+
+    def _apply_scheduler(self, pipe):
+        """Replace the vendor's DDIM solver with a higher-order multistep one.
+
+        DDIM resolves detail slowly: it needs 30-50 steps, so a 768x1024 still
+        spends most of a minute in the denoising loop. DPM-Solver++ 2M with
+        Karras sigmas reaches the same result in roughly half the steps. The
+        two are interchangeable here because this diffusers build keeps
+        `init_noise_sigma` at 1.0 and leaves `scale_model_input` a no-op for
+        both, so the pipeline's latent preparation is unchanged.
+        """
+        choice = getattr(self.settings, 'scheduler', 'dpmpp')
+        if choice == 'ddim':
+            return
+        cfg = dict(pipe.noise_scheduler.config)
+        try:
+            if choice == 'unipc':
+                from diffusers import UniPCMultistepScheduler
+                pipe.noise_scheduler = UniPCMultistepScheduler.from_config(
+                    cfg, solver_order=2, timestep_spacing='leading')
+            else:
+                from diffusers import DPMSolverMultistepScheduler
+                pipe.noise_scheduler = DPMSolverMultistepScheduler.from_config(
+                    cfg, algorithm_type='dpmsolver++', solver_order=2,
+                    use_karras_sigmas=True, timestep_spacing='leading')
+        except Exception:
+            # Any incompatibility leaves the vendor DDIM solver in place rather
+            # than failing to load. The step counts assume the faster solver, so
+            # say so instead of silently producing a soft image.
+            self.scheduler_fallback = True
+            return
+        self.scheduler_name = type(pipe.noise_scheduler).__name__
 
     def make_mask(self, person, category, profile="standard", hem_fraction=.92, flare=.2, sleeves=False):
         if category not in CATEGORIES:
@@ -137,6 +214,10 @@ class TryOnEngine:
             placement = getattr(self.pipeline, "placement", None)
             if placement is not None:
                 placement.reset_metrics()
+            # Report real denoising progress, not a fake animated bar.
+            self.pipeline.step_callback = (
+                lambda done, total: notify({'stage': 'generating',
+                                            'partial': {'step': done, 'total': total}}))
             try:
                 # Upstream VAE encoding samples global torch RNG, in addition to
                 # generator-controlled denoising. Seed both for repeatable tests.
@@ -149,17 +230,26 @@ class TryOnEngine:
                                           guidance_scale=self.settings.guidance,
                                           generator=generator)[0]
                 torch.cuda.synchronize()
+                inference_seconds = time.perf_counter() - inference_start
+                notify("finishing")
+                raw = geometry.restore(image)
+                result = preserve_outside(person, raw, mask)
+                # Refuse before anything is stored. A blocked render is a failure,
+                # never a placeholder passed off as the user's try-on.
+                with torch.no_grad():
+                    blocked = safety_rejected(self.pipeline, result)
+                if blocked:
+                    raise SafetyRejected(
+                        "The safety filter rejected this render, so no image was "
+                        "produced. Try another seed or quality preset.")
             except torch.cuda.OutOfMemoryError as exc:
                 gc.collect()
                 torch.cuda.empty_cache()
                 raise RuntimeError("GPU out of memory. Close GPU applications; restart with EDGEAI_MEMORY=sequential and use Draft. No fake output was produced.") from exc
             finally:
+                self.pipeline.step_callback = None
                 if placement is not None:
                     placement.release()
-            inference_seconds = time.perf_counter() - inference_start
-            notify("finishing")
-            raw = geometry.restore(image)
-            result = preserve_outside(person, raw, mask)
             metrics = {"total_seconds": round(time.perf_counter()-start, 3),
                        "diffusion_seconds": round(inference_seconds, 3),
                        "model_load_seconds": round(self.load_seconds, 3),
@@ -167,6 +257,8 @@ class TryOnEngine:
                        "peak_reserved_gb": round(torch.cuda.max_memory_reserved()/1024**3, 3),
                        "resolution": [w, h], "steps": steps, "seed": seed,
                        "category": category, "guidance_scale": self.settings.guidance,
+                       "scheduler": self.scheduler_name or 'DDIMScheduler',
+                       "channels_last": self.channels_last,
                        "mask_fraction": round(float(np.asarray(mask).mean()/255), 4),
                        "offload": self.settings.effective_memory_mode != "resident",
                        "memory_mode": self.settings.effective_memory_mode,

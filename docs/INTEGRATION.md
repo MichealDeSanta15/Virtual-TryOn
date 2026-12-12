@@ -81,14 +81,25 @@ The service handles that for HTTP clients.
 
 ## HTTP API
 
-Every `/api/*` endpoint requires `Authorization: Bearer <terminal token>`.
-Token is never placed in URLs. Browser code is same-origin. Do not add wildcard CORS
-just to mask an integration issue; native Qt/Python clients don't require browser CORS.
+Every `/api/*` endpoint requires `Authorization: Bearer <credential>`. Two kinds are
+accepted: the operator token printed in the terminal (this machine's owner), and an
+account session token returned once by `/api/auth/login` or `/api/auth/register`.
+Credentials are never placed in URLs. Browser code is same-origin. Do not add wildcard
+CORS just to mask an integration issue; native Qt/Python clients don't require browser
+CORS.
 
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/health` | Public basic liveness, no private images |
-| GET | `/api/status` | Model-file presence, loaded state, camera info |
+| GET | `/api/auth/config` | Public; whether sign-up is open and the minimum password length |
+| POST | `/api/auth/register` | `{email, password, name?}` → `{token, user}` (201, once) |
+| POST | `/api/auth/login` | `{email, password}` → `{token, user}` |
+| POST | `/api/auth/logout` | Revokes the presented session token |
+| GET | `/api/auth/me` | Identity, hourly limits and what is left of them |
+| POST | `/api/auth/password` | `{current, next}`; revokes every session for the account |
+| GET | `/api/auth/sessions` | Session list (ids only, never the tokens) |
+| DELETE | `/api/auth/sessions/{id}` | Revoke one session |
+| GET | `/api/status` | Model-file presence, loaded state, camera info, identity |
 | POST | `/api/assets` | Multipart `file`; PNG/JPEG/WebP, max 15 MB, longest side ≤2048 |
 | GET | `/api/assets/{id}` | PNG bytes; opaque validated ID only |
 | POST | `/api/mask` | JSON person ID and category → mask/parsing asset IDs |
