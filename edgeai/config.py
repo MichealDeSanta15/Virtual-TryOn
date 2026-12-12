@@ -42,6 +42,14 @@ class Settings:
     # A hosted function has no camera device either. 'auto' turns the camera
     # routes off exactly when a database says "hosted".
     camera: str = "auto"
+    # Google sign-in. Both halves of the client pair are required; without them
+    # the endpoint reports that it is unavailable instead of half-working.
+    google_client_id: str | None = None
+    google_client_secret: str | None = None
+    # Must match the redirect URI registered in Google Cloud exactly. Derived
+    # from the request when unset, which is right behind a proxy that forwards
+    # the original host.
+    public_url: str | None = None
 
     @property
     def effective_memory_mode(self):
@@ -98,7 +106,10 @@ class Settings:
                    offload=mode != "resident", memory_mode=mode, scheduler=scheduler,
                    allow_signup=allow_signup, hourly_limits=limits,
                    database_url=database_url, blob=blob, live_search=live_search,
-                   camera=camera)
+                   camera=camera,
+                   google_client_id=os.getenv('GOOGLE_CLIENT_ID'),
+                   google_client_secret=os.getenv('GOOGLE_CLIENT_SECRET'),
+                   public_url=(os.getenv('EDGEAI_PUBLIC_URL') or '').rstrip('/') or None)
 
     @property
     def allows_live_search(self) -> bool:

@@ -67,6 +67,9 @@ Or import the repository in the Vercel dashboard. Either way:
 |---|---|---|
 | `EDGEAI_TOKEN` | **yes** | The operator credential, at least 16 random characters. Without it the function answers 503 and names it. |
 | `DATABASE_URL` | **yes** | The Postgres connection string from step 1. |
+| `GOOGLE_CLIENT_ID` | for Google sign-in | From the OAuth client (see `docs/AUTH.md`). |
+| `GOOGLE_CLIENT_SECRET` | for Google sign-in | The client secret. Never in `vercel.json`. |
+| `EDGEAI_PUBLIC_URL` | for Google sign-in | `https://your-project.vercel.app`. The redirect URI is built from it, and it must match Google's exactly. |
 | `EDGEAI_DATA` | no | `/tmp/edgeai` (set automatically). |
 | `EDGEAI_ALLOW_SIGNUP` | no | `1` (default) or `0` to close registration. |
 | `EDGEAI_LIMITS` | no | Per-account hourly budget, e.g. `render=40,search=30`. |
@@ -74,9 +77,27 @@ Or import the repository in the Vercel dashboard. Either way:
 | `EDGEAI_CAMERA` | no | `off` (default when a database is configured). |
 | `EDGEAI_BLOB` | no | `postgres` (default when a database is configured). |
 
-`EDGEAI_TOKEN` is a secret: set it in the dashboard, never in `vercel.json`.
+In Google Cloud, the authorised redirect URI for this deployment is exactly:
 
-## 4. What the hosted build can and cannot do
+```
+https://your-project.vercel.app/api/auth/google/callback
+```
+
+`EDGEAI_TOKEN` and `GOOGLE_CLIENT_SECRET` are secrets: set them in the dashboard,
+never in `vercel.json`.
+
+## 4. Google sign-in (optional, recommended)
+
+Email and password works without this. To add Google, follow
+[`docs/AUTH.md`](AUTH.md): create a Web OAuth client, add the redirect URI
+`https://your-project.vercel.app/api/auth/google/callback`, and set
+`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `EDGEAI_PUBLIC_URL`.
+
+Nothing third-party is loaded on the page: the button is a link to
+`/api/auth/google/start`, the flow is server-side, and the session token is handed
+back through a single-use code, never in a URL.
+
+## 5. What the hosted build can and cannot do
 
 | | Hosted (Vercel) | Your machine |
 |---|---|---|
@@ -96,7 +117,7 @@ The AR mirror is the part that fully works on Vercel: MediaPipe runs in a Web
 Worker in the browser, and the model and wasm are served from the same origin, so
 there is no third-party request and no GPU server involved.
 
-## 5. Troubleshooting
+## 6. Troubleshooting
 
 - **503 with `reason`** — the function is up but misconfigured. The message names
   the missing variable.

@@ -8,9 +8,11 @@ import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
+from urllib.parse import quote, unquote
 
 from fastapi import FastAPI, HTTPException, Request, Depends, UploadFile, File
-from fastapi.responses import FileResponse, HTMLResponse, Response, JSONResponse
+from fastapi.responses import (FileResponse, HTMLResponse, Response, JSONResponse,
+                               RedirectResponse)
 from pydantic import BaseModel, Field
 
 from .config import Settings, CATEGORIES, PRESETS
@@ -18,6 +20,7 @@ from .accounts import Accounts, AccountError, normalise_email, check_password
 from .accounts import MIN_PASSWORD, SESSION_DAYS
 from .db import Database
 from .limits import RateLimiter, Limited
+from .oauth import GoogleOAuth, OAuthError, new_state, pkce_pair
 from .engine import TryOnEngine
 from .imaging import load_rgb, bgr_to_pil
 from .storage import Storage, PostgresStorage, ensure_assets
@@ -147,6 +150,10 @@ class PasswordRequest(BaseModel):
     next: str = Field(max_length=200)
 
 
+class OAuthExchangeRequest(BaseModel):
+    code: str = Field(max_length=200)
+
+
 def create_app(settings=None, token=None, engine=None, accounts=None, limiter=None,
                database=None):
     settings = settings or Settings.from_env()
@@ -272,7 +279,8 @@ def create_app(settings=None, token=None, engine=None, accounts=None, limiter=No
             user = accounts.authenticate(supplied)
             if user is not None:
                 request.state.principal = {"kind": "user", "id": user["id"],
-                                           "email": user["email"], "name": user["name"]}
+                                           "email": user["email"], "name": user["name"],
+                                           "google": user.get("google", False)}
                 return
         raise HTTPException(401, "Pair this browser using the token printed in your "
                                  "terminal, or sign in with an account")
@@ -465,14 +473,108 @@ def create_app(settings=None, token=None, engine=None, accounts=None, limiter=No
     # 'credential' budget for the caller's address, so a script cannot mint
     # sessions or hammer scrypt in a loop.
     @app.get("/api/auth/config")
-    async def auth_config():
+    async def auth_config(request: Request):
         """What a signed-out visitor needs to render the right form.
 
         Deliberately says nothing about any account: only whether sign-up is
-        open and how long a password must be.
+        open, how long a password must be, and whether Google sign-in is wired up
+        on this deployment.
         """
         return {"signup": settings.allow_signup, "min_password": MIN_PASSWORD,
-                "session_days": SESSION_DAYS}
+                "session_days": SESSION_DAYS,
+                "google": google_for(request.base_url).configured}
+
+    # ── Google sign-in ───────────────────────────────────────────────────
+    # A redirect flow: the browser leaves for accounts.google.com and comes back
+    # with a one-time code, which the app swaps for its own session token. No
+    # token is ever put in a URL that ends up in a referer or a log.
+    def google_for(request_base):
+        base = settings.public_url or (str(request_base).rstrip('/') if request_base else '')
+        return GoogleOAuth(settings.google_client_id, settings.google_client_secret,
+                           f"{base}/api/auth/google/callback" if base else '')
+
+    OAUTH_COOKIE = 'edgeai_oauth'
+
+    def oauth_cookie(request, value, max_age=600):
+        secure = (request.url.scheme == 'https'
+                  or request.headers.get('x-forwarded-proto', '').split(',')[0].strip() == 'https')
+        parts = [f"{OAUTH_COOKIE}={value}", 'Path=/api/auth/google', 'HttpOnly',
+                 'SameSite=Lax', f'Max-Age={max_age}']
+        if secure:
+            parts.append('Secure')
+        return '; '.join(parts)
+
+    @app.get("/api/auth/google/start")
+    async def google_start(request: Request):
+        _throttle_signup(request, 'google')
+        client = google_for(request.base_url)
+        if not client.configured:
+            raise HTTPException(503, "Google sign-in is not configured on this server")
+        state = new_state()
+        verifier, challenge = pkce_pair()
+        response = RedirectResponse(client.authorize_url(state, challenge), status_code=307)
+        # The state and verifier never leave the server except as an HttpOnly
+        # cookie bound to this path: a callback that does not present the same
+        # state is refused, which is what stops a login-CSRF.
+        response.headers['set-cookie'] = oauth_cookie(
+            request, quote(f"{state}:{verifier}", safe=''))
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
+    @app.get("/api/auth/google/callback")
+    async def google_callback(request: Request):
+        base = (settings.public_url or str(request.base_url).rstrip('/'))
+        home = base + '/'
+        failure = request.query_params.get('error')
+        if failure:
+            return RedirectResponse(f"{home}?oauth_error=denied", status_code=303)
+
+        raw = request.cookies.get(OAUTH_COOKIE, '')
+        try:
+            state, _, verifier = unquote(raw).partition(':')
+        except Exception:
+            state = verifier = ''
+        supplied = request.query_params.get('state', '')
+        code = request.query_params.get('code', '')
+        if not raw or not code or not state or not hmac.compare_digest(state, supplied):
+            return RedirectResponse(f"{home}?oauth_error=state", status_code=303)
+
+        client = google_for(request.base_url)
+        try:
+            token = await asyncio.to_thread(client.exchange_code, code, verifier)
+            identity = await asyncio.to_thread(client.identity, token)
+            session = await asyncio.to_thread(
+                accounts.login_google, identity.subject, identity.email, identity.name,
+                identity.email_verified, settings.allow_signup,
+                request.headers.get('user-agent', '')[:60])
+        except OAuthError:
+            return RedirectResponse(f"{home}?oauth_error=google", status_code=303)
+        except AccountError:
+            return RedirectResponse(f"{home}?oauth_error=account", status_code=303)
+
+        # Hand the finished session to the app through a single-use code, not a
+        # token in the URL, and not a cookie the browser would keep sending.
+        handoff = await asyncio.to_thread(accounts.issue_login_code, session['user']['id'])
+        response = RedirectResponse(f"{home}?oauth={quote(handoff, safe='')}", status_code=303)
+        response.headers['set-cookie'] = oauth_cookie(request, '', max_age=0)
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
+    @app.post("/api/auth/oauth/exchange")
+    async def oauth_exchange(req: OAuthExchangeRequest, request: Request):
+        """Turn a one-time callback code into the session token the app stores."""
+        _throttle_signup(request, 'exchange')
+        session = await asyncio.to_thread(
+            accounts.redeem_login_code, req.code,
+            request.headers.get('user-agent', '')[:60])
+        if session is None:
+            raise HTTPException(400, "That sign-in link has expired or was already used. "
+                                     "Try again.")
+        user = session['user']
+        await asyncio.to_thread(store_for, user['id'])
+        return {"token": session['token'],
+                "user": {"id": user['id'], "email": user['email'], "name": user['name'],
+                         "google": bool(user.get('google'))}}
 
     @app.post("/api/auth/register", status_code=201)
     async def register(req: RegisterRequest, request: Request):
@@ -593,7 +695,8 @@ def create_app(settings=None, token=None, engine=None, accounts=None, limiter=No
                 # to disable what is missing instead of offering a button that
                 # then fails.
                 "deployment": {"hosted": settings.uses_database, **capabilities},
-                "identity": {"kind": who["kind"], "email": who["email"], "name": who["name"]},
+                "identity": {"kind": who["kind"], "email": who["email"], "name": who["name"],
+                             "google": bool(who.get("google"))},
                 "remaining": None if who["kind"] == "operator" else {
                     action: limiter.remaining(who["id"], action)
                     for action in settings.hourly_limits},

@@ -7,10 +7,16 @@ import { Lookbook } from './views/Lookbook';
 import { Mirror } from './views/Mirror';
 import { Studio } from './views/Studio';
 
-export function App() {
+export function App({ signInProblem = null }: { signInProblem?: string | null }) {
   const route = useStore(s => s.route);
   const selected = useStore(s => s.selected);
   const notify = useStore(s => s.notify);
+
+  // A failed Google round-trip is reported once, after the redirect lands.
+  useEffect(() => {
+    if (signInProblem) notify(signInProblem, 'error');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [signInProblem]);
 
   // A deep link to the studio without a garment is a dead end; say so once.
   useEffect(() => {

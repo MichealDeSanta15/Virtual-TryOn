@@ -173,6 +173,7 @@ export interface Account {
   id: string;
   email: string;
   name: string;
+  google?: boolean;
 }
 
 /** Who the current bearer token belongs to, as the server sees it. */
@@ -227,7 +228,14 @@ export const api = {
       method: 'POST', body: JSON.stringify({ email, password }),
     }),
   authConfig: () =>
-    request<{ signup: boolean; min_password: number; session_days: number }>('/api/auth/config'),
+    request<{ signup: boolean; min_password: number; session_days: number;
+              google: boolean }>('/api/auth/config'),
+  // Google sign-in is a redirect flow; the callback hands back a one-time code.
+  googleStartUrl: () => '/api/auth/google/start',
+  oauthExchange: (code: string) =>
+    request<{ token: string; user: Account }>('/api/auth/oauth/exchange', {
+      method: 'POST', body: JSON.stringify({ code }),
+    }),
   logout: () => request<{ status: string }>('/api/auth/logout', { method: 'POST' }),
   me: () => request<Identity & { limits: Record<string, number> | null }>('/api/auth/me'),
   changePassword: (current: string, next: string) =>
