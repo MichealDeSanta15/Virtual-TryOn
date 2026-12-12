@@ -13,7 +13,7 @@ const TONE: Record<string, string> = {
 
 const LABEL: Record<string, string> = {
   ok: 'read', partial: 'partial', empty: 'no match', error: 'failed',
-  blocked: 'blocked', timeout: 'slow', starting: 'reading',
+  blocked: 'blocked', timeout: 'partial', starting: 'reading',
 };
 
 interface Props {
@@ -29,7 +29,9 @@ export function SourceStrip({ sources, searching, total, storesTotal }: Props) {
   const done = sources.length;
   const goal = storesTotal || done;
   const percent = goal ? Math.min(100, Math.round((done / goal) * 100)) : 0;
-  const live = sources.filter(s => s.status === 'ok' || s.status === 'partial').length;
+  // Count by what a store actually delivered, not by how it finished: a store
+  // that hit the time limit after returning products has still contributed.
+  const contributing = sources.filter(s => (s.usable ?? 0) > 0).length;
 
   return (
     <section className="overflow-hidden rounded-xl border border-line/60 bg-carbon/40">
@@ -45,7 +47,7 @@ export function SourceStrip({ sources, searching, total, storesTotal }: Props) {
           </span>
         ) : (
           <span className="text-muted">
-            {done} store{done === 1 ? '' : 's'} checked · {live} returned matches
+            {done} store{done === 1 ? '' : 's'} checked · {contributing} with matches
           </span>
         )}
         {searching && (
@@ -82,7 +84,8 @@ export function SourceStrip({ sources, searching, total, storesTotal }: Props) {
             </span>
             {source.status !== 'ok' && (
               <span className="text-[9px] uppercase tracking-wide text-muted/50">
-                {LABEL[source.status] || source.status}
+                {source.status === 'timeout' && !(source.usable ?? 0)
+                  ? 'no reply' : (LABEL[source.status] || source.status)}
               </span>
             )}
           </span>
