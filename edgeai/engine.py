@@ -59,6 +59,18 @@ class TryOnEngine:
         self.scheduler_fallback = False
         self.channels_last = False
 
+    @property
+    def available(self) -> bool:
+        """Whether this machine can actually render, decided before loading.
+
+        The server asks this to answer requests with a clear refusal instead of
+        starting a job that is guaranteed to fail.
+        """
+        import importlib.util
+        weights = all((self.settings.model_dir/p).exists()
+                      for p in ("base", "catvton", "parser", "vae"))
+        return weights and importlib.util.find_spec("torch") is not None
+
     def load(self):
         """Call under engine.lock. Pipeline is loaded once, not on every frame."""
         if self.pipeline is not None:

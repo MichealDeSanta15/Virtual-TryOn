@@ -16,3 +16,10 @@ edgeai = ["web/*", "vendor/catvton/LICENSE", "vendor/catvton/resource/img/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+# Vercel's FastAPI preset looks for an ASGI `app`. This repo keeps the real app
+# in edgeai/server.py, so the entrypoint is a thin module that configures it from
+# the environment and, if that fails, serves a readable 503 instead of a blank
+# build failure.
+[tool.vercel]
+entrypoint = "edgeai.vercel:app"

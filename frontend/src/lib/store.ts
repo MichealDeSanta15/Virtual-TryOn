@@ -71,6 +71,12 @@ interface State {
 
 let toastTimer: number | undefined;
 
+/** True when this instance cannot scan storefronts and reads only its database. */
+function hostedSavedOnly(status: Record<string, unknown> | null): boolean {
+  const deployment = (status?.deployment ?? null) as { live_search?: boolean } | null;
+  return deployment?.live_search === false;
+}
+
 export const useStore = create<State>((set, get) => ({
   route: 'discover',
   paired: !!auth.get(),
@@ -94,7 +100,8 @@ export const useStore = create<State>((set, get) => ({
   pair: async () => {
     try {
       const status = await api.status();
-      set({ paired: true, status });
+      set(state => ({ paired: true, status,
+        filters: hostedSavedOnly(status) ? { ...state.filters, live: false } : state.filters }));
       await get().loadFavourites().catch(() => undefined);
       return true;
     } catch {
@@ -105,7 +112,9 @@ export const useStore = create<State>((set, get) => ({
 
   refreshStatus: async () => {
     try {
-      set({ status: await api.status(), paired: true });
+      const status = await api.status();
+      set(state => ({ status, paired: true,
+        filters: hostedSavedOnly(status) ? { ...state.filters, live: false } : state.filters }));
     } catch {
       set({ paired: false });
     }

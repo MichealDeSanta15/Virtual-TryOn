@@ -112,6 +112,111 @@ CREATE INDEX IF NOT EXISTS idx_cache_last_accessed ON cache_entries(last_accesse
 CREATE INDEX IF NOT EXISTS idx_scrape_log_query    ON scrape_log(query);
 """
 
+# Postgres carries the v4 shape directly: a hosted deployment starts empty, so
+# there is nothing to migrate. Timestamps are TEXT on purpose — the catalogue
+# sorts them lexicographically and the UI parses them, and a TEXT column keeps
+# that behaviour identical on both engines.
+POSTGRES_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS products (
+    id              BIGSERIAL PRIMARY KEY,
+    source          TEXT NOT NULL,
+    source_url      TEXT UNIQUE,
+    title           TEXT NOT NULL,
+    brand           TEXT,
+    price           DOUBLE PRECISION,
+    currency        TEXT DEFAULT 'INR',
+    category        TEXT,
+    color           TEXT,
+    occasion        TEXT,
+    sizes           TEXT,
+    image_path      TEXT,
+    image_url       TEXT,
+    metadata        TEXT,
+    created_at      TEXT DEFAULT (now()::text),
+    updated_at      TEXT DEFAULT (now()::text),
+    price_inr       DOUBLE PRECISION,
+    compare_at      DOUBLE PRECISION,
+    discount_pct    DOUBLE PRECISION,
+    available       INTEGER,
+    color_family    TEXT,
+    pattern         TEXT,
+    fabric          TEXT,
+    sleeve          TEXT,
+    neckline        TEXT,
+    fit             TEXT,
+    gender          TEXT,
+    tryon_quality   DOUBLE PRECISION,
+    quality_label   TEXT,
+    image_width     INTEGER,
+    image_height    INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS scrape_log (
+    id              BIGSERIAL PRIMARY KEY,
+    query           TEXT NOT NULL,
+    source          TEXT NOT NULL,
+    status          TEXT,
+    items_found     INTEGER DEFAULT 0,
+    error_message   TEXT,
+    duration_ms     INTEGER,
+    created_at      TEXT DEFAULT (now()::text)
+);
+
+CREATE TABLE IF NOT EXISTS cache_entries (
+    id              BIGSERIAL PRIMARY KEY,
+    cache_key       TEXT UNIQUE NOT NULL,
+    result_ids      TEXT NOT NULL,
+    hit_count       INTEGER DEFAULT 0,
+    last_accessed   TEXT DEFAULT (now()::text),
+    created_at      TEXT DEFAULT (now()::text)
+);
+
+CREATE TABLE IF NOT EXISTS looks (
+    id              BIGSERIAL PRIMARY KEY,
+    owner           TEXT NOT NULL DEFAULT 'local',
+    name            TEXT NOT NULL,
+    person_path     TEXT,
+    result_path     TEXT,
+    garment_path    TEXT,
+    product_id      BIGINT,
+    category        TEXT,
+    preset          TEXT,
+    seed            BIGINT,
+    metrics         TEXT,
+    created_at      TEXT DEFAULT (now()::text)
+);
+
+CREATE TABLE IF NOT EXISTS favourites (
+    id              BIGSERIAL PRIMARY KEY,
+    owner           TEXT NOT NULL DEFAULT 'local',
+    product_id      BIGINT NOT NULL,
+    note            TEXT,
+    created_at      TEXT DEFAULT (now()::text),
+    UNIQUE(owner, product_id)
+);
+
+-- Product photography travels with the row on a hosted deployment: a serverless
+-- function has no writable disk, and hotlinking a storefront would make the page
+-- depend on a third party at runtime.
+CREATE TABLE IF NOT EXISTS product_images (
+    product_id      BIGINT PRIMARY KEY REFERENCES products(id) ON DELETE CASCADE,
+    body            BYTEA NOT NULL,
+    content_type    TEXT NOT NULL DEFAULT 'image/png',
+    byte_size       INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_products_brand      ON products(brand);
+CREATE INDEX IF NOT EXISTS idx_products_category   ON products(category);
+CREATE INDEX IF NOT EXISTS idx_products_price      ON products(price);
+CREATE INDEX IF NOT EXISTS idx_products_occasion   ON products(occasion);
+CREATE INDEX IF NOT EXISTS idx_products_color      ON products(color);
+CREATE INDEX IF NOT EXISTS idx_products_source     ON products(source);
+CREATE INDEX IF NOT EXISTS idx_cache_last_accessed ON cache_entries(last_accessed);
+CREATE INDEX IF NOT EXISTS idx_scrape_log_query    ON scrape_log(query);
+CREATE INDEX IF NOT EXISTS idx_looks_owner         ON looks(owner, id);
+CREATE INDEX IF NOT EXISTS idx_favourites_owner    ON favourites(owner, product_id);
+"""
+
 # v1 -> v2: additive columns for richer filtering.
 _V2_COLUMNS = {
     "price_inr": "REAL", "compare_at": "REAL", "discount_pct": "REAL",
@@ -239,3 +344,33 @@ def initialize_database(db_path: Path | None = None) -> sqlite3.Connection:
 def get_connection(db_path: Path | None = None) -> sqlite3.Connection:
     """Get a connection to the database (creates/upgrades tables if needed)."""
     return initialize_database(db_path)
+
+
+def initialize(database) -> None:
+    """Create or upgrade whichever engine `database` points at.
+
+    SQLite runs the incremental migrations so an existing `products.db` keeps its
+    rows. Postgres is a fresh deployment target by definition, so it gets the
+    current v4 shape and no migration history.
+    """
+    from edgeai.db import Database
+    if isinstance(database, Database) and database.is_postgres:
+        session = database.connection()
+        session.executescript(POSTGRES_SCHEMA_SQL)
+        session.commit()
+        logger.info("Initialized Postgres catalogue schema (v%s)", SCHEMA_VERSION)
+        return
+    if isinstance(database, Database):
+        session = database.connection()
+        try:
+            session.raw.executescript(SCHEMA_SQL)
+            session.raw.execute("PRAGMA journal_mode=%s" % DB_JOURNAL_MODE)
+            migrate(session.raw)
+            session.commit()
+        finally:
+            session.close()
+        return
+    # A raw sqlite3 connection (tests inject one).
+    database.executescript(SCHEMA_SQL)
+    migrate(database)
+    database.commit()

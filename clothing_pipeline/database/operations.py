@@ -24,24 +24,39 @@ class ProductDB:
     or you can inject one via the constructor for batch operations.
     """
 
-    def __init__(self, conn: Optional[sqlite3.Connection] = None, db_path=None):
-        self.db_path = Path(db_path or DB_PATH)
+    def __init__(self, conn=None, db_path=None, url=None, database=None):
+        from edgeai.db import Database
+        from clothing_pipeline.database.schema import initialize
         self._conn = conn
         self._owns_conn = conn is None
-        if conn is None:
-            initial = get_connection(self.db_path)
-            initial.close()
+        self._db = None
+        if conn is not None:
+            self.db_path = Path(db_path or DB_PATH)
+            return
+        # `db_path` may be a file, a sqlite:// URL or a postgresql:// URL.
+        self._db = database or Database(url or db_path or DB_PATH)
+        self.db_path = None if self._db.is_postgres else Path(self._db.dsn)
+        initialize(self._db)
 
-    def _get_conn(self) -> sqlite3.Connection:
+    @property
+    def is_postgres(self) -> bool:
+        return bool(self._db is not None and self._db.is_postgres)
+
+    @property
+    def database(self):
+        """The adapter, for callers that need engine-specific tables."""
+        return self._db
+
+    def _get_conn(self):
         if self._conn is not None:
             return self._conn
-        conn = sqlite3.connect(str(self.db_path), timeout=15)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA busy_timeout=15000")
-        conn.execute("PRAGMA foreign_keys=ON")
-        return conn
+        return self._db.connection()
 
-    def _close_if_owned(self, conn: sqlite3.Connection):
+    def _close_if_owned(self, conn):
+        # A Postgres session is kept per thread; closing it after every query
+        # would pay for a new connection on the next one.
+        if self._db is not None and self._db.persistent:
+            return
         if self._owns_conn and conn is not self._conn:
             conn.close()
 
@@ -55,22 +70,29 @@ class ProductDB:
         "gender", "tryon_quality", "quality_label", "image_width", "image_height",
     )
 
+    def _now(self) -> str:
+        """The connection's own "now" expression, safe to interpolate."""
+        return self._db.now_sql if self._db is not None else "CURRENT_TIMESTAMP"
+
     @classmethod
-    def _upsert_sql(cls) -> str:
+    def _upsert_sql_columns(cls):
         columns = cls._COLUMNS
         insert_cols = ",\n                         ".join(columns)
         values = ",\n                         ".join(":" + c for c in columns)
-        # Everything except the identity columns is refreshed on conflict.
         updates = ",\n                    ".join(
             f"{c} = excluded.{c}" for c in columns
             if c not in ("source_url", "image_path"))
+        return insert_cols, values, updates
+
+    def _upsert_sql(self) -> str:
+        insert_cols, values, updates = self._upsert_sql_columns()
         return (
             f"INSERT INTO products\n                        ({insert_cols})\n"
             f"                    VALUES\n                        ({values})\n"
             f"                    ON CONFLICT(source_url) DO UPDATE SET\n"
             f"                    {updates},\n"
             f"                    image_path = COALESCE(excluded.image_path, products.image_path),\n"
-            f"                    updated_at = CURRENT_TIMESTAMP"
+            f"                    updated_at = {self._now()}"
         )
 
     def insert_product(self, product: Product) -> int:
@@ -338,11 +360,13 @@ class ProductDB:
                 """INSERT INTO looks
                    (owner, name, person_path, result_path, garment_path, product_id,
                     category, preset, seed, metrics)
-                   VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                   VALUES (?,?,?,?,?,?,?,?,?,?)
+                   RETURNING id""",
                 (owner, name, person_path, result_path, garment_path, product_id,
                  category, preset, seed, json.dumps(metrics) if metrics else None))
+            inserted = cursor.fetchone()[0]
             conn.commit()
-            return cursor.lastrowid
+            return inserted
         finally:
             self._close_if_owned(conn)
 
@@ -437,6 +461,7 @@ class ProductDB:
                     (query, source, status, items_found,
                      error_message, duration_ms)
                 VALUES (?, ?, ?, ?, ?, ?)
+                RETURNING id
                 """,
                 (
                     log.query,
@@ -447,8 +472,9 @@ class ProductDB:
                     log.duration_ms,
                 ),
             )
+            inserted = cursor.fetchone()[0]
             conn.commit()
-            return cursor.lastrowid
+            return inserted
         finally:
             self._close_if_owned(conn)
 
@@ -468,10 +494,10 @@ class ProductDB:
 
             # Bump hit count and last_accessed
             conn.execute(
-                """
+                f"""
                 UPDATE cache_entries
                 SET hit_count = hit_count + 1,
-                    last_accessed = CURRENT_TIMESTAMP
+                    last_accessed = {self._now()}
                 WHERE cache_key = ?
                 """,
                 (cache_key,),
@@ -489,14 +515,14 @@ class ProductDB:
         conn = self._get_conn()
         try:
             conn.execute(
-                """
+                f"""
                 INSERT INTO cache_entries (cache_key, result_ids)
                 VALUES (?, ?)
                 ON CONFLICT(cache_key) DO UPDATE SET
                     result_ids = excluded.result_ids,
-                    hit_count = hit_count + 1,
-                    last_accessed = CURRENT_TIMESTAMP,
-                    created_at = CURRENT_TIMESTAMP
+                    hit_count = cache_entries.hit_count + 1,
+                    last_accessed = {self._now()},
+                    created_at = {self._now()}
                 """,
                 (cache_key, json.dumps(result_ids)),
             )

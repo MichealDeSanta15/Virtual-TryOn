@@ -121,6 +121,10 @@ def upload(client,im,mask=False):
 
 class ContractOnlyEngine(TryOnEngine):
     """Test-only generation double. Real preparation, no trained synthesis claim."""
+    # It serves the API contract without weights, so the server must not refuse
+    # it the way it refuses a real engine on a machine with nothing installed.
+    available = True
+
     def generate(self,person,garment,mask,progress,**kw):
         return TryOnResult(person,mask,person,{'contract_test':True},condition=garment)
 

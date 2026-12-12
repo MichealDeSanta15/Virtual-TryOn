@@ -34,6 +34,12 @@ export function Discover() {
   const search = useStore(s => s.search);
   const select = useStore(s => s.select);
   const refreshStatus = useStore(s => s.refreshStatus);
+  // A hosted instance has no headless browser, so it cannot read a storefront.
+  // The checkbox is disabled rather than offering an action that cannot work.
+  const liveSearch = ((useStore(s => s.status)?.deployment ?? null) as
+    { live_search?: boolean } | null)?.live_search !== false;
+  const hosted = Boolean(((useStore(s => s.status)?.deployment ?? null) as
+    { hosted?: boolean } | null)?.hosted);
 
   const [query, setQuery] = useState(filters.event);
   const [showFilters, setShowFilters] = useState(false);
@@ -123,10 +129,23 @@ export function Discover() {
               <span className="italic text-lime">See it on you.</span>
             </h1>
             <p className="mt-4 max-w-md text-sm leading-relaxed text-bone/75">
-              Live product photos from{' '}
-              <span className="text-bone">{storeCount}</span>{' '}
-              verified storefronts, filtered down to what actually works on a body — then
-              previewed live in your camera or rendered by diffusion on your own GPU.
+              {hosted ? (
+                <>
+                  Product photos published to this instance's database from{' '}
+                  <span className="text-bone">{storeCount}</span>{' '}
+                  verified storefronts, filtered down to what actually works on a body —
+                  then worn in your browser's AR mirror. Renders and live storefront scans
+                  run on the machine that builds the catalogue, not here.
+                </>
+              ) : (
+                <>
+                  Live product photos from{' '}
+                  <span className="text-bone">{storeCount}</span>{' '}
+                  verified storefronts, filtered down to what actually works on a body —
+                  then previewed live in your camera or rendered by diffusion on your own
+                  GPU.
+                </>
+              )}
             </p>
 
             <form
@@ -207,12 +226,13 @@ export function Discover() {
               <p>Quality filter removes photos the AI cannot use.</p>
               <p>Prices in other currencies are converted, marked approximate.</p>
             </div>
-            {report?.facets?.price_range && (
-              <p className="mt-3 font-mono text-[10px] text-muted/70">
-                ₹{Math.round(report.facets.price_range.min ?? 0).toLocaleString('en-IN')} –{' '}
-                ₹{Math.round(report.facets.price_range.max ?? 0).toLocaleString('en-IN')}
-              </p>
-            )}
+            {typeof report?.facets?.price_range?.min === 'number' &&
+              typeof report?.facets?.price_range?.max === 'number' && (
+                <p className="mt-3 font-mono text-[10px] text-muted/70">
+                  ₹{Math.round(report.facets.price_range.min).toLocaleString('en-IN')} –{' '}
+                  ₹{Math.round(report.facets.price_range.max).toLocaleString('en-IN')}
+                </p>
+              )}
           </div>
         </div>
       </motion.section>
@@ -267,16 +287,31 @@ export function Discover() {
           </select>
         </label>
 
-        <label className="ml-auto flex items-center gap-2 text-xs text-muted">
+        <label className="ml-auto flex items-center gap-2 text-xs text-muted"
+                 title={liveSearch ? undefined
+                   : 'This deployment reads a catalogue published to its database; '
+                     + 'live storefront scanning runs on the machine that built it.'}>
           <input
             type="checkbox"
             className="h-4 w-4 accent-lime"
-            checked={filters.live}
+            disabled={!liveSearch}
+            checked={liveSearch && filters.live}
             onChange={e => setFilters({ live: e.target.checked })}
           />
-          Fetch fresh from stores
+          <span className={liveSearch ? '' : 'text-muted/50'}>
+            Fetch fresh from stores
+          </span>
         </label>
       </div>
+
+      {!liveSearch && (
+        <p className="rounded-xl border border-line/70 bg-panel/40 px-4 py-3 text-[11px]
+                      leading-relaxed text-muted">
+          This instance serves a catalogue published to its database. The stores are not
+          read live here — that needs a browser, and a hosted function has none. Start a
+          search to browse what is stored.
+        </p>
+      )}
 
       {/* ── Active filters ───────────────────────────────────────────── */}
       {activeChips.length > 0 && (

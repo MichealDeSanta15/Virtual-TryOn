@@ -9,7 +9,6 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
-import cv2
 from fastapi import FastAPI, HTTPException, Request, Depends, UploadFile, File
 from fastapi.responses import FileResponse, HTMLResponse, Response, JSONResponse
 from pydantic import BaseModel, Field
@@ -17,13 +16,31 @@ from pydantic import BaseModel, Field
 from .config import Settings, CATEGORIES, PRESETS
 from .accounts import Accounts, AccountError, normalise_email, check_password
 from .accounts import MIN_PASSWORD, SESSION_DAYS
+from .db import Database
 from .limits import RateLimiter, Limited
-from .camera import LatestFrame, OpenCVCamera
-from .webrtc import WebRTCReceiver
 from .engine import TryOnEngine
 from .imaging import load_rgb, bgr_to_pil
-from .storage import Storage
+from .storage import Storage, PostgresStorage, ensure_assets
 from .worker import TryOnWorker, BusyError
+
+# cv2, aiortc and the OpenCV camera are only needed by a machine with a camera.
+# A hosted function has no device and no aiortc, and importing them there would
+# turn a working catalogue into a boot failure, so they are optional.
+try:  # pragma: no cover - depends on the deployment image
+    import cv2
+    _HAS_CV2 = True
+except ImportError:  # pragma: no cover
+    cv2 = None
+    _HAS_CV2 = False
+
+try:  # pragma: no cover
+    from .webrtc import WebRTCReceiver
+    from .camera import LatestFrame, OpenCVCamera
+    _HAS_CAMERA = _HAS_CV2
+except ImportError:  # pragma: no cover
+    WebRTCReceiver = None
+    LatestFrame = OpenCVCamera = None
+    _HAS_CAMERA = False
 
 WEB = Path(__file__).parent / "web"
 
@@ -130,16 +147,31 @@ class PasswordRequest(BaseModel):
     next: str = Field(max_length=200)
 
 
-def create_app(settings=None, token=None, engine=None, accounts=None, limiter=None):
+def create_app(settings=None, token=None, engine=None, accounts=None, limiter=None,
+               database=None):
     settings = settings or Settings.from_env()
     token = token or os.environ.get("EDGEAI_TOKEN")
     if not token or len(token) < 16:
         raise ValueError("Set EDGEAI_TOKEN to a random string of at least 16 characters")
     engine = engine or TryOnEngine(settings)
+    # One database descriptor is shared by the catalogue, the accounts and (when
+    # configured) the blobs. Locally that is a SQLite file; hosted, a Postgres URL.
+    database = database or (Database(settings.database_url) if settings.uses_database
+                            else Database(settings.data_dir / "catalog" / "products.db"))
+    blob_postgres = settings.blob_backend == "postgres"
+    if blob_postgres:
+        if not database.is_postgres:
+            raise ValueError("EDGEAI_BLOB=postgres needs a Postgres DATABASE_URL")
+        ensure_assets(database)
     # The operator's own flat asset directory is kept as-is; accounts get their
     # own root, created on first use.
-    store = Storage(settings.data_dir / "assets", settings.max_upload_mb)
-    accounts = accounts or Accounts(settings.data_dir / "users.db")
+    store = (PostgresStorage(database, "local", settings.max_upload_mb) if blob_postgres
+             else Storage(settings.data_dir / "assets", settings.max_upload_mb))
+    if accounts is None:
+        # One Postgres database holds both; locally the accounts keep their own
+        # file so a catalogue rebuild cannot wipe logins.
+        accounts_db = database if database.is_postgres else Database(settings.data_dir / "users.db")
+        accounts = Accounts(database=accounts_db)
     limiter = limiter or RateLimiter(settings.hourly_limits)
     stores = {}
     stores_lock = threading.Lock()
@@ -153,11 +185,13 @@ def create_app(settings=None, token=None, engine=None, accounts=None, limiter=No
         with stores_lock:
             existing = stores.get(principal_id)
             if existing is None:
-                existing = Storage(store_root(principal_id), settings.max_upload_mb)
+                existing = (PostgresStorage(database, principal_id, settings.max_upload_mb)
+                            if blob_postgres
+                            else Storage(store_root(principal_id), settings.max_upload_mb))
                 stores[principal_id] = existing
             return existing
-    frames = LatestFrame()
-    receiver = WebRTCReceiver(frames)
+    frames = LatestFrame() if _HAS_CAMERA else None
+    receiver = WebRTCReceiver(frames) if _HAS_CAMERA else None
     camera = None
     # One camera device, one account at a time. Without this, a second user
     # opening the camera would silently steal the first user's preview.
@@ -166,12 +200,12 @@ def create_app(settings=None, token=None, engine=None, accounts=None, limiter=No
     catalog_worker = None
     garment_worker = None
     from .catalog import CatalogService
-    catalog = CatalogService(settings, store)
+    catalog = CatalogService(settings, store, database=database)
     mask_busy = asyncio.Lock()
 
     def run_prepare(progress, store, garment, category, mask=None):
-        source = load_rgb(store.path(garment))
-        selection = load_rgb(store.path(mask)).convert('L') if mask else None
+        source = store.image(garment)
+        selection = store.image(mask).convert('L') if mask else None
         prepared = engine.prepare_garment(source, category, mask=selection, progress=progress)
         return {'garment':store.save(prepared.image), 'mask':store.save(prepared.mask),
                 'source':garment, 'category':category, 'metadata':prepared.metadata}
@@ -179,10 +213,10 @@ def create_app(settings=None, token=None, engine=None, accounts=None, limiter=No
     def run_job(progress, store, **req):
         preparation = req.pop('preparation', None)
         reviewed = req.pop('garment_reviewed', False)
-        person = load_rgb(store.path(req.pop("person")))
-        garment = load_rgb(store.path(req.pop("garment")))
+        person = store.image(req.pop("person"))
+        garment = store.image(req.pop("garment"))
         mask_key = req.pop("mask", None)
-        mask = load_rgb(store.path(mask_key)).convert("L") if mask_key else None
+        mask = store.image(mask_key).convert("L") if mask_key else None
         result = engine.generate(person, garment, mask=mask, progress=progress, **req)
         return {"image": store.save(result.image), "mask": store.save(result.mask),
                 "raw": store.save(result.raw), "metrics": result.metrics,
@@ -205,7 +239,8 @@ def create_app(settings=None, token=None, engine=None, accounts=None, limiter=No
         if removed:
             logging.getLogger(__name__).info("Dropped %s expired sessions", removed)
         yield
-        await receiver.close()
+        if receiver is not None:
+            await receiver.close()
         if camera:
             try:
                 await asyncio.to_thread(camera.release)
@@ -214,7 +249,8 @@ def create_app(settings=None, token=None, engine=None, accounts=None, limiter=No
         worker.close()
         catalog_worker.close()
         garment_worker.close()
-        frames.release()
+        if frames is not None:
+            frames.release()
 
     app = FastAPI(title="EdgeAI Try-On • local research prototype", lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
@@ -266,6 +302,39 @@ def create_app(settings=None, token=None, engine=None, accounts=None, limiter=No
         except Limited as exc:
             raise HTTPException(429, str(exc),
                                 headers={"Retry-After": str(exc.retry_after)}) from exc
+
+    def diffusion_ready() -> bool:
+        # The engine decides; a test double has no weights and still answers the
+        # contract, so the default is "yes".
+        return bool(getattr(engine, "available", True))
+
+    def live_search_ready() -> bool:
+        # The storefront readers need a real browser. A hosted function has none,
+        # so it reads the catalogue that was published to the database instead.
+        return settings.allows_live_search and importlib.util.find_spec("playwright") is not None
+
+    def camera_ready() -> bool:
+        return _HAS_CAMERA and settings.allows_camera
+
+    def require_camera() -> None:
+        if not camera_ready():
+            raise HTTPException(503, "This deployment has no camera device. Run the "
+                                     "service on the machine with the camera (or the "
+                                     "phone rig) to use it.")
+
+    def require_diffusion() -> None:
+        if not diffusion_ready():
+            raise HTTPException(503, "Diffusion weights or torch are not installed on "
+                                     "this deployment, so it cannot render. The Studio "
+                                     "reports this instead of faking a result.")
+
+    capabilities = {
+        "camera": camera_ready(),
+        "diffusion": diffusion_ready(),
+        "live_search": live_search_ready(),
+        "database": database.dialect,
+        "blob": settings.blob_backend,
+    }
 
     @app.middleware("http")
     async def security_headers(request, call_next):
@@ -513,12 +582,17 @@ def create_app(settings=None, token=None, engine=None, accounts=None, limiter=No
                 "channels_last": bool(getattr(engine, "channels_last", False)),
                 "presets": {name: {"width": w, "height": h, "steps": s}
                             for name, (w, h, s) in PRESETS.items()},
-                "camera": frames.status(), "offline": settings.offline,
+                "camera": frames.status() if frames is not None else {"active": False, "source": None},
+                "offline": settings.offline,
                 "offload": settings.effective_memory_mode != "resident",
                 "memory_mode": settings.effective_memory_mode, "categories": CATEGORIES,
                 "frontend": "vite" if (DIST / "index.html").is_file() else "legacy",
                 "accounts": {"signup": settings.allow_signup,
                              "registered": accounts.count()},
+                # What this particular deployment can actually do. The UI uses it
+                # to disable what is missing instead of offering a button that
+                # then fails.
+                "deployment": {"hosted": settings.uses_database, **capabilities},
                 "identity": {"kind": who["kind"], "email": who["email"], "name": who["name"]},
                 "remaining": None if who["kind"] == "operator" else {
                     action: limiter.remaining(who["id"], action)
@@ -539,7 +613,13 @@ def create_app(settings=None, token=None, engine=None, accounts=None, limiter=No
                 raise HTTPException(400, f"Unknown source: {slug}")
         spend(request, "search")
         values = req.model_dump()
-        values['scrape_if_empty'] = values.pop('live')
+        live = values.pop('live')
+        if live and not live_search_ready():
+            # A hosted instance has no browser to read a storefront with. It reads
+            # the catalogue that was published into its database instead, and the
+            # response is marked saved-only so nothing pretends otherwise.
+            live = False
+        values['scrape_if_empty'] = live
         # `source` stays for old callers; `sources` is the multi-select path.
         if values.get('source') and not values.get('sources'):
             values['sources'] = [values['source']]
@@ -555,10 +635,9 @@ def create_app(settings=None, token=None, engine=None, accounts=None, limiter=No
 
     @app.get("/api/catalog/products/{product_id}/image", dependencies=auth)
     async def product_image(product_id: int):
-        path = await asyncio.to_thread(catalog.image_path, product_id)
         def thumbnail():
             from io import BytesIO
-            image = load_rgb(path)
+            image = catalog.image(product_id)
             image.thumbnail((480,640))
             buffer = BytesIO();image.save(buffer,format="PNG")
             return buffer.getvalue()
@@ -658,13 +737,25 @@ def create_app(settings=None, token=None, engine=None, accounts=None, limiter=No
 
     @app.get("/api/assets/{key}", dependencies=auth)
     async def asset(key: str, request: Request):
-        return FileResponse(caller_store(request).path(key), media_type="image/png")
+        own = caller_store(request)
+        data = await asyncio.to_thread(own.read, key)
+        # Generated media must never be cached by a proxy: the key is a capability.
+        return Response(data, media_type="image/png")
+
+    def require_asset(store, key):
+        """400 for a malformed key, 404 for a real key that is not there."""
+        from .storage import validate_key
+        validate_key(key)
+        if not store.exists(key):
+            raise FileNotFoundError("Asset no longer exists")
 
     @app.post("/api/garments/prepare", dependencies=auth, status_code=202)
     async def prepare_garment(req: GarmentPrepareRequest, request: Request):
+        require_diffusion()
         own = caller_store(request)
-        own.path(req.garment)
-        if req.mask: own.path(req.mask)
+        require_asset(own, req.garment)
+        if req.mask:
+            require_asset(own, req.mask)
         spend(request, "prepare")
         try:
             return {"id": garment_worker.submit(owner=mine(request), store=own,
@@ -679,11 +770,12 @@ def create_app(settings=None, token=None, engine=None, accounts=None, limiter=No
 
     @app.post("/api/mask", dependencies=auth)
     async def mask(req: MaskRequest, request: Request):
+        require_diffusion()
         own = caller_store(request)
         if mask_busy.locked():
             raise HTTPException(409, "Mask parser is busy")
         async with mask_busy:
-            person = load_rgb(own.path(req.person))
+            person = own.image(req.person)
             spend(request, "mask")
             try:
                 mask, parsing = await asyncio.to_thread(engine.make_mask, person, req.category,
@@ -694,11 +786,12 @@ def create_app(settings=None, token=None, engine=None, accounts=None, limiter=No
 
     @app.post("/api/jobs", dependencies=auth, status_code=202)
     async def submit(req: GenerateRequest, request: Request):
+        require_diffusion()
         own = caller_store(request)
         owner = mine(request)
         for key in (req.person, req.garment, req.mask):
             if key:
-                own.path(key)
+                require_asset(own, key)
         if req.garment_reviewed and not req.preparation:
             raise HTTPException(400, 'Reviewed references require a preparation ID.')
         if req.preparation:
@@ -732,6 +825,7 @@ def create_app(settings=None, token=None, engine=None, accounts=None, limiter=No
 
     @app.post("/api/camera/open", dependencies=auth)
     async def camera_open(req: CameraRequest, request: Request):
+        require_camera()
         nonlocal camera, camera_owner
         owner = mine(request)
         if camera_owner is not None and camera_owner != owner:
@@ -748,6 +842,7 @@ def create_app(settings=None, token=None, engine=None, accounts=None, limiter=No
 
     @app.post("/api/camera/orientation", dependencies=auth)
     async def camera_orientation(req: CameraOrientationRequest, request: Request):
+        require_camera()
         # Shared by preview and saved capture; never a browser-only CSS transform.
         if camera_owner is not None and camera_owner != mine(request):
             raise HTTPException(409, "The camera is being used by another account")
@@ -756,6 +851,7 @@ def create_app(settings=None, token=None, engine=None, accounts=None, limiter=No
 
     @app.post("/api/camera/offer", dependencies=auth)
     async def offer(req: OfferRequest, request: Request):
+        require_camera()
         nonlocal camera, camera_owner
         owner = mine(request)
         if camera_owner is not None and camera_owner != owner:
@@ -768,6 +864,7 @@ def create_app(settings=None, token=None, engine=None, accounts=None, limiter=No
 
     @app.post("/api/camera/close", dependencies=auth)
     async def camera_close(request: Request):
+        require_camera()
         nonlocal camera, camera_owner
         owner = mine(request)
         if camera_owner is not None and camera_owner != owner:
@@ -782,6 +879,7 @@ def create_app(settings=None, token=None, engine=None, accounts=None, limiter=No
 
     @app.get("/api/camera/frame", dependencies=auth)
     async def camera_frame(request: Request):
+        require_camera()
         if camera_owner is not None and camera_owner != mine(request):
             raise HTTPException(409, "The camera is being used by another account")
         ok, frame = frames.read()
@@ -800,6 +898,7 @@ def create_app(settings=None, token=None, engine=None, accounts=None, limiter=No
 
     @app.post("/api/camera/capture", dependencies=auth)
     async def capture(request: Request):
+        require_camera()
         own = caller_store(request)
         owner = mine(request)
         if camera_owner is not None and camera_owner != owner:

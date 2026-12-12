@@ -1,0 +1,20 @@
+# Keep the deployment small. The function needs Python source plus the built
+# frontend (dist, models, wasm) — nothing else in this repository.
+.git
+.github
+.venv
+.pytest_cache
+**/__pycache__
+**/*.pyc
+models/
+data/
+frontend/node_modules/
+edgeai_tryon.egg-info/
+docs/
+examples/
+tests/
+Dockerfile
+.dockerignore
+*.pem
+*.key
+*.zip

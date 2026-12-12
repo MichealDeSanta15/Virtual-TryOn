@@ -1,14 +1,22 @@
 """Adapter: catalog metadata -> validated local asset -> existing diffusion API."""
+from io import BytesIO
 from pathlib import Path
 from .imaging import load_rgb
 
 
 class CatalogService:
-    def __init__(self, settings, store):
+    def __init__(self, settings, store, database=None):
         from clothing_pipeline.api import ClothingPipeline
         root = settings.data_dir/'catalog'
-        self.pipeline = ClothingPipeline(root/'products.db', root/'images')
+        # A hosted deployment points the catalogue at Postgres instead of the
+        # SQLite file next to the images; everything above this line is the same.
+        target = settings.database_url or (root/'products.db')
+        self.pipeline = ClothingPipeline(target, root/'images', database=database)
         self.store = store
+
+    @property
+    def hosted(self) -> bool:
+        return bool(getattr(self.pipeline, "hosted", False))
 
     def public_product(self, item):
         keys = ('id', 'title', 'brand', 'price', 'currency', 'category', 'color',
@@ -31,7 +39,31 @@ class CatalogService:
         item = self.pipeline.get_product(product_id)
         if not item:
             raise FileNotFoundError('Product or its validated photo is missing')
+        if self.hosted:
+            raise FileNotFoundError('This catalogue keeps its photos in the database')
         return Path(item['image_path'])
+
+    def image_bytes(self, product_id):
+        """The product photo, wherever this deployment keeps it.
+
+        Local: the validated file next to the SQLite catalogue. Hosted: the bytea
+        column that `scripts/publish_catalog.py` filled, so a page never has to
+        reach a storefront to show a product.
+        """
+        item = self.pipeline.get_product(product_id)
+        if not item:
+            raise FileNotFoundError('Product or its validated photo is missing')
+        if self.hosted:
+            row = self.pipeline.db.database.execute(
+                "SELECT body FROM product_images WHERE product_id = ?",
+                (product_id,)).fetchone()
+            if row is None:
+                raise FileNotFoundError('This product has no stored photo')
+            return bytes(row['body'])
+        return Path(item['image_path']).read_bytes()
+
+    def image(self, product_id):
+        return load_rgb(BytesIO(self.image_bytes(product_id)))
 
     def featured(self, limit=8):
         return [self.public_product(item) for item in self.pipeline.featured(limit)]
@@ -45,7 +77,7 @@ class CatalogService:
                              'garment. Upload a suitable product photo manually instead.')
         # The prepared garment becomes an asset in the caller's own store, so a
         # selection made by one account is never visible to another.
-        asset = (store or self.store).save(load_rgb(item['image_path']))
+        asset = (store or self.store).save(self.image(product_id))
         return {'garment': asset, 'source_garment': asset, 'requires_preparation': True,
                 'category': item['tryon_category'],
                 'product': self.public_product(item)}

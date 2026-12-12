@@ -82,12 +82,27 @@ The mirror and the catalogue are pure browser + static assets. The Studio needs 
 NVIDIA GPU, which is not free at any useful size, so a public deployment is really two
 pieces:
 
-1. **Web tier** — the bundle plus the catalog and account API, as a container. No GPU.
+1. **Web tier** — the bundle plus the catalog and account API, as a container or a
+   Vercel function. No GPU.
 2. **Studio tier** — your own machine, reached over HTTPS.
 
-`Dockerfile` builds the web tier, and CI builds and boots it on every push so the
-artifact cannot rot. `docs/DEPLOY.md` has the environment table, the hosts that
-actually work on a free plan, and what is still missing before strangers arrive.
+Either target is one command away:
+
+- **Vercel** — [`docs/VERCEL.md`](docs/VERCEL.md). Import the repository, set
+  `EDGEAI_TOKEN` and `DATABASE_URL`, then publish a catalogue with
+  `python scripts/publish_catalog.py`. `pyproject.toml` and `vercel.json` already
+  describe the deployment.
+- **Any container host** — [`docs/DEPLOY.md`](docs/DEPLOY.md). `Dockerfile` builds the
+  web tier and CI builds and boots it on every push, so the artifact cannot rot.
+
+State lives in one place either way. With `DATABASE_URL` set, the catalogue, accounts,
+sessions, looks, favourites and uploaded images are all Postgres; without it, they are
+files under `data/`. The same SQL runs on both — see `edgeai/db.py`.
+
+A hosted instance says what it cannot do instead of failing at it: `/api/status` reports
+`deployment: {camera, diffusion, live_search, database, blob}`, the live-scan checkbox is
+disabled with a reason, and the Studio keeps its "weights are not installed" banner. The
+AR mirror is the part that fully works there, because pose inference runs in the browser.
 
 There are two credentials:
 
