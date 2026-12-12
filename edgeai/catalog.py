@@ -33,6 +33,9 @@ class CatalogService:
             raise FileNotFoundError('Product or its validated photo is missing')
         return Path(item['image_path'])
 
+    def featured(self, limit=8):
+        return [self.public_product(item) for item in self.pipeline.featured(limit)]
+
     def select(self, product_id):
         item = self.pipeline.get_product(product_id)
         if not item:

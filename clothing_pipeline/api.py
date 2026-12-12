@@ -246,6 +246,19 @@ class ClothingPipeline:
         products = self._usable(self.db.get_products_by_ids([int(product_id)]))
         return products[0] if products else None
 
+    def featured(self, limit=8, display_currency='INR'):
+        """Best-looking saved products, for the scroll showcase.
+
+        Saved observations only: opening the page must never trigger a scrape.
+        Ordered by try-on suitability, which is the same score the cards show.
+        """
+        limit = max(1, min(24, int(limit)))
+        products = self.engine.search(event='', budget='', limit=limit * 3,
+                                      sort='quality')
+        usable = [item for item in self._usable(products, display_currency)
+                  if item['tryon_supported']]
+        return usable[:limit]
+
     def facets(self, **filters):
         chosen = filters.pop('sources', None) or []
         return self._facets(filters, chosen)

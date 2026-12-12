@@ -1,12 +1,23 @@
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, motion, useScroll, useTransform } from 'framer-motion';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, type Product } from '../lib/api';
 import { colourFor, formatMoney, qualityBar, timeAgo, titleCase } from '../lib/format';
 import { useStore } from '../lib/store';
 import { HeroCanvas } from '../components/HeroCanvas';
 import { FilterRail } from '../components/FilterRail';
+import { Marquee } from '../components/Marquee';
+import { Modes } from '../components/Modes';
 import { ProductCard } from '../components/ProductCard';
+import { Reveal } from '../components/Reveal';
+import { Runway } from '../components/Runway';
 import { SourceStrip } from '../components/SourceStrip';
+
+/** Fallback label row for the store marquee before any search has run. */
+const REGISTRY = [
+  'No Nasties', 'Femmella', 'Nobero', 'The Summer House', 'Snitch', 'WROGN',
+  'Urban Monkey', 'House of Rare', 'Suta', 'Mulmul', 'Aachho', 'Salt Attire',
+  'Tistabene', 'Andamen', 'Redwolf', 'Jaywalking', 'Everlane', 'Allbirds',
+];
 
 export function Discover() {
   const filters = useStore(s => s.filters);
@@ -27,6 +38,16 @@ export function Discover() {
   const [query, setQuery] = useState(filters.event);
   const [showFilters, setShowFilters] = useState(false);
   const ran = useRef(false);
+  const heroRef = useRef<HTMLElement>(null);
+
+  // The hero drifts and dims as the runway comes up, so the two sections read as
+  // one continuous move instead of two stacked blocks.
+  const { scrollYProgress: heroProgress } = useScroll({
+    target: heroRef, offset: ['start start', 'end start'],
+  });
+  const heroY = useTransform(heroProgress, [0, 1], [0, 110]);
+  const heroOpacity = useTransform(heroProgress, [0, 0.85], [1, 0.05]);
+  const heroScale = useTransform(heroProgress, [0, 1], [1, 0.94]);
 
   useEffect(() => {
     if (ran.current) return;
@@ -68,6 +89,9 @@ export function Discover() {
   const storeCount = report
     ? Math.max(0, (report.sources_available?.length ?? 1) - 1)
     : 18;
+  const storeNames = report?.sources_available?.length
+    ? report.sources_available.filter(s => s.slug !== 'local').map(s => s.name)
+    : REGISTRY;
 
   const submit = () => {
     setFilters({ event: query.trim() });
@@ -84,7 +108,11 @@ export function Discover() {
   return (
     <div className="space-y-6">
       {/* ── Hero ─────────────────────────────────────────────────────── */}
-      <section className="relative overflow-hidden rounded-2xl border border-line">
+      <motion.section
+        ref={heroRef}
+        style={{ y: heroY, opacity: heroOpacity, scale: heroScale }}
+        className="relative overflow-hidden rounded-2xl border border-line"
+      >
         <HeroCanvas className="absolute inset-0 h-full w-full" />
         <div className="relative z-10 grid gap-6 p-7 sm:p-10 lg:grid-cols-[1.35fr_1fr]">
           <div>
@@ -158,15 +186,22 @@ export function Discover() {
 
           <div className="glass hidden self-end rounded-xl p-5 lg:block">
             <div className="flex items-baseline justify-between">
-              <span className="eyebrow">{searching ? 'Streaming' : 'This search'}</span>
+              <span className="eyebrow">
+                {searching ? 'Streaming' : report ? 'This search' : 'Catalog'}
+              </span>
               <span className={`font-mono text-[10px] ${searching ? 'text-lime' : 'text-muted'}`}>
-                {searching ? 'LIVE' : report?.mode === 'live' ? 'LIVE FETCH' : 'SAVED ONLY'}
+                {searching ? 'LIVE'
+                  : report?.mode === 'live' ? 'LIVE FETCH'
+                    : report ? 'SAVED ONLY' : 'READY'}
               </span>
             </div>
-            <p className="mt-2 font-display text-4xl tabular-nums">{shownCount}</p>
+            <p className="mt-2 font-display text-4xl tabular-nums">
+              {report || searching ? shownCount : storeCount}
+            </p>
             <p className="text-xs text-muted">
               {searching ? 'found so far — more arrive as stores finish'
-                : 'products with validated photos'}
+                : report ? 'products with validated photos'
+                  : 'verified stores ready to read'}
             </p>
             <div className="mt-4 space-y-1.5 border-t border-line/60 pt-3 text-[11px] text-muted">
               <p>Quality filter removes photos the AI cannot use.</p>
@@ -180,7 +215,7 @@ export function Discover() {
             )}
           </div>
         </div>
-      </section>
+      </motion.section>
 
         {/* ── Controls ───────────────────────────────────────────────────── */}
       <div className="flex flex-wrap items-center gap-3">
@@ -319,41 +354,28 @@ export function Discover() {
       {searching && results.length === 0 && <SkeletonGrid />}
 
       {!searching && !report && !error && (
-        <div className="relative overflow-hidden rounded-2xl border border-line bg-panel/40 p-8 sm:p-12">
-          <div className="pointer-events-none absolute -right-24 -top-24 h-64 w-64 rounded-full
-                          bg-lime/10 blur-3xl" />
-          <div className="relative grid gap-8 lg:grid-cols-[1.15fr_1fr]">
+        <Reveal>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-3 rounded-2xl border border-line
+                          bg-panel/40 px-5 py-4">
             <div>
-              <p className="font-display text-3xl">Nothing yet.</p>
-              <p className="mt-2 max-w-md text-sm leading-relaxed text-muted">
-                Search a garment, an occasion, or a colour. The catalog reads the public
-                product feeds of every verified store, keeps only photos a try-on can use,
-                and shows results as each store finishes.
+              <p className="text-sm text-bone/85">Nothing searched yet.</p>
+              <p className="text-xs text-muted">
+                Search a garment, an occasion or a colour — or scroll the runway below.
               </p>
-              <div className="mt-5 flex flex-wrap gap-2">
-                {['wedding guest dress', 'navy linen shirt', 'silk saree', 'gym set',
-                  'oversized tee', 'under 2000'].map(term => (
-                  <button
-                    key={term}
-                    className="chip text-[11px]"
-                    onClick={() => { setQuery(term); setFilters({ event: term }); void search(); }}
-                  >
-                    {term}
-                  </button>
-                ))}
-              </div>
             </div>
-            <div className="grid grid-cols-3 gap-3 self-center">
-              {[['18', 'verified stores'], ['8', 'filters'], ['100%', 'real photos']].map(
-                ([big, small]) => (
-                  <div key={small} className="rounded-xl border border-line/70 bg-carbon/50 p-3">
-                    <p className="font-display text-2xl text-lime">{big}</p>
-                    <p className="mt-1 text-[10px] uppercase tracking-wider text-muted">{small}</p>
-                  </div>
-                ))}
+            <div className="ml-auto flex flex-wrap gap-2">
+              {['dress', 'linen shirt', 'saree', 'gym'].map(term => (
+                <button
+                  key={term}
+                  className="chip text-[11px]"
+                  onClick={() => { setQuery(term); setFilters({ event: term }); void search(); }}
+                >
+                  {term}
+                </button>
+              ))}
             </div>
           </div>
-        </div>
+        </Reveal>
       )}
 
       {results.length > 0 && (
@@ -375,6 +397,15 @@ export function Discover() {
           <p className="pt-2 text-[11px] leading-relaxed text-muted/70">{report?.notice}</p>
         </>
       )}
+
+      {/* ── The runway: scroll-driven garment swap ───────────────────── */}
+      <div className="-mx-4 sm:-mx-6">
+        <Runway />
+        <Marquee items={storeNames} />
+        <div className="px-4 pt-14 sm:px-6">
+          <Modes />
+        </div>
+      </div>
     </div>
   );
 }

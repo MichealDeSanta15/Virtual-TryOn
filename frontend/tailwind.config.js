@@ -29,12 +29,22 @@ export default {
           '0%': { opacity: '0', transform: 'translateY(10px)' },
           '100%': { opacity: '1', transform: 'translateY(0)' },
         },
+        marquee: {
+          '0%': { transform: 'translateX(0)' },
+          '100%': { transform: 'translateX(-50%)' },
+        },
+        drift: {
+          '0%,100%': { transform: 'translate3d(0,0,0)' },
+          '50%': { transform: 'translate3d(0,-10px,0)' },
+        },
       },
       animation: {
         shimmer: 'shimmer 2.4s linear infinite',
         float: 'float 6s ease-in-out infinite',
         pulseRing: 'pulseRing 1.8s ease-out infinite',
         riseIn: 'riseIn .5s cubic-bezier(.22,1,.36,1) both',
+        marquee: 'marquee 42s linear infinite',
+        drift: 'drift 7s ease-in-out infinite',
       },
     },
   },

@@ -40,6 +40,8 @@ class CatVTONPipeline:
 
         self.placement = None
         self.safety_checker = None
+        # Optional (done, total) hook so a caller can report denoising progress.
+        self.step_callback = None
         self.noise_scheduler = DDIMScheduler.from_pretrained(base_ckpt, subfolder="scheduler")
         self.vae = AutoencoderKL.from_pretrained(vae_ckpt, **local_weight_options(vae_ckpt)).to(device, dtype=weight_dtype)
         if not skip_safety_check:
@@ -197,6 +199,12 @@ class CatVTONPipeline:
                 latents = self.noise_scheduler.step(
                     noise_pred, t, latents, **extra_step_kwargs
                 ).prev_sample
+                if getattr(self, 'step_callback', None) is not None:
+                    try:
+                        self.step_callback(i + 1, len(timesteps))
+                    except Exception:
+                        # Progress reporting must never break a render.
+                        pass
                 # call the callback, if provided
                 if i == len(timesteps) - 1 or (
                     (i + 1) > num_warmup_steps

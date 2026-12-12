@@ -211,7 +211,7 @@ async function pollSearch(
   if (job.state === 'failed' || job.state === 'cancelled') {
     throw new Error(job.error || 'Search cancelled');
   }
-  if (job.partial && onPartial) onPartial(job.partial);
+  if (job.partial && onPartial) onPartial(job.partial as SearchPartial);
   if (retries > 300) throw new Error('Search is taking unusually long. Check the server log.');
   await new Promise(resolve => setTimeout(resolve, 700));
   return pollSearch(id, onPartial, retries + 1);

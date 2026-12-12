@@ -30,6 +30,7 @@ export interface Matte {
 
 const MAX_EDGE = 640;          // working resolution; the mesh is 12x18 cells
 const BG_TOLERANCE = 26;       // RGB distance still considered "background"
+const ERODE = 1;               // px shaved off the cut before softening
 const SOFT_EDGE = 2;           // px of alpha ramp along the cut
 const MIN_KEEP = 0.06;         // give up if less than this fraction survives
 
@@ -112,6 +113,25 @@ function buildAlpha(pixels: Pixels) {
     if (x < width - 1) push(index + 1);
     if (y > 0) push(index - width);
     if (y < height - 1) push(index + width);
+  }
+
+  // The boundary pixels are a blend of garment and white backdrop, so they are
+  // outside the tolerance and stay opaque. Over a light page that reads as a
+  // clean edge; over the dark runway it reads as a white halo. Shave one pixel
+  // off the silhouette before softening, using a snapshot so the erosion cannot
+  // cascade through the same pass.
+  if (ERODE > 0) {
+    const before = new Uint8ClampedArray(alpha);
+    for (let y = 1; y < height - 1; y += 1) {
+      for (let x = 1; x < width - 1; x += 1) {
+        const i = y * width + x;
+        if (before[i] === 0) continue;
+        if (before[i - 1] === 0 || before[i + 1] === 0 ||
+            before[i - width] === 0 || before[i + width] === 0) {
+          alpha[i] = 0;
+        }
+      }
+    }
   }
 
   // Soften the cut edge by one pass of a 3x3 box blur over alpha only.

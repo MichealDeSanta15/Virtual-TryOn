@@ -1,17 +1,24 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import { useEffect, useRef, useState } from 'react';
-import { api, type Job } from '../lib/api';
+import { api, type Job, type StepProgress } from '../lib/api';
 import { useStore } from '../lib/store';
 import { GarmentStage } from '../components/GarmentStage';
 
 type Step = 'person' | 'garment' | 'mask' | 'render';
 
+// Step counts are the fallback; `/api/status` reports the live preset table so
+// these labels cannot drift away from what the engine actually runs.
 const PRESETS = [
-  { id: 'draft', label: 'Draft', detail: '384×512 · 20 steps · fastest' },
-  { id: 'balanced', label: 'Balanced', detail: '512×768 · 30 steps' },
-  { id: 'dress', label: 'Dress detail', detail: '576×768 · 35 steps' },
-  { id: 'quality', label: 'Quality', detail: '768×1024 · 50 steps · slowest' },
+  { id: 'draft', label: 'Draft', note: 'fastest' },
+  { id: 'balanced', label: 'Balanced', note: '' },
+  { id: 'dress', label: 'Dress detail', note: '' },
+  { id: 'quality', label: 'Quality', note: 'slowest' },
 ];
+
+const STAGE_LABEL: Record<string, string> = {
+  loading: 'Loading weights', masking: 'Building the edit mask',
+  generating: 'Denoising', finishing: 'Compositing',
+};
 
 export function Studio() {
   const selected = useStore(s => s.selected);
@@ -43,6 +50,13 @@ export function Studio() {
   // button whose only outcome is an error.
   const status = useStore(s => s.status);
   const weightsMissing = Boolean(status) && status?.models_present === false;
+  const presetTable = status?.presets as
+    Record<string, { width: number; height: number; steps: number }> | undefined;
+  const presetDetail = (id: string, note: string) => {
+    const p = presetTable?.[id];
+    const base = p ? `${p.width}×${p.height} · ${p.steps} steps` : 'steps';
+    return note ? `${base} · ${note}` : base;
+  };
 
   const pollRef = useRef<number | undefined>(undefined);
 
@@ -151,7 +165,7 @@ export function Studio() {
             }
           }
         } catch { /* keep polling; the job outlives a transient fetch error */ }
-      }, 1300);
+      }, 600);
     } catch (error) {
       setBusy('');
       notify(error instanceof Error ? error.message : 'Could not start generation', 'error');
@@ -159,6 +173,16 @@ export function Studio() {
   };
 
   useEffect(() => () => window.clearInterval(pollRef.current), []);
+
+  const rendering = Boolean(job) && !['done', 'failed', 'cancelled'].includes(job!.state);
+  const stepProgress = (job?.partial && 'step' in job.partial
+    ? job.partial as StepProgress : null);
+  const renderPercent = stepProgress?.total
+    ? Math.round((stepProgress.step / stepProgress.total) * 100)
+    : job?.state === 'finishing' ? 98
+      : job?.state === 'generating' ? 10
+        : job?.state === 'masking' ? 6
+          : job?.state === 'loading' ? 2 : 4;
 
   return (
     <div className="space-y-5">
@@ -305,7 +329,9 @@ export function Studio() {
                                   : 'border-line text-muted hover:border-lime/40'}`}
                               onClick={() => setPreset(option.id)}>
                         <span className="block font-medium">{option.label}</span>
-                        <span className="block text-[9px] opacity-70">{option.detail}</span>
+                        <span className="block text-[9px] opacity-70">
+                          {presetDetail(option.id, option.note)}
+                        </span>
                       </button>
                     ))}
                   </div>
@@ -330,10 +356,21 @@ export function Studio() {
                         onClick={() => void generate()}>
                   {job && job.state !== 'done' ? 'Rendering…' : 'Generate try-on'}
                 </button>
-                {job && !['done', 'failed', 'cancelled'].includes(job.state) && (
-                  <p className="text-center font-mono text-[10px] text-muted">
-                    {job.state} · keep this tab open
-                  </p>
+                {rendering && (
+                  <div className="space-y-1.5" role="status" aria-live="polite">
+                    <div className="h-1 overflow-hidden rounded-full bg-line/70">
+                      <div className="h-full rounded-full bg-lime transition-all duration-300"
+                           style={{ width: `${renderPercent}%` }} />
+                    </div>
+                    <p className="flex items-center justify-between font-mono text-[10px] text-muted">
+                      <span>{STAGE_LABEL[job!.state] || 'Working'} · keep this tab open</span>
+                      <span>
+                        {stepProgress
+                          ? `${stepProgress.step}/${stepProgress.total}`
+                          : `${renderPercent}%`}
+                      </span>
+                    </p>
+                  </div>
                 )}
               </div>
             </div>

@@ -12,7 +12,7 @@ from fastapi import FastAPI, HTTPException, Request, Depends, UploadFile, File
 from fastapi.responses import FileResponse, HTMLResponse, Response, JSONResponse
 from pydantic import BaseModel, Field
 
-from .config import Settings, CATEGORIES
+from .config import Settings, CATEGORIES, PRESETS
 from .camera import LatestFrame, OpenCVCamera
 from .webrtc import WebRTCReceiver
 from .engine import TryOnEngine
@@ -301,6 +301,11 @@ def create_app(settings=None, token=None, engine=None):
         return {"models_present": all((settings.model_dir/p).exists() for p in ("base", "catvton", "parser", "vae")),
                 "torch_installed": importlib.util.find_spec("torch") is not None,
                 "pipeline_loaded": engine.pipeline is not None,
+                "scheduler": getattr(engine, "scheduler_name", None) or (
+                    "DDIMScheduler" if getattr(engine, "pipeline", None) is not None else None),
+                "channels_last": bool(getattr(engine, "channels_last", False)),
+                "presets": {name: {"width": w, "height": h, "steps": s}
+                            for name, (w, h, s) in PRESETS.items()},
                 "camera": frames.status(), "offline": settings.offline,
                 "offload": settings.effective_memory_mode != "resident",
                 "memory_mode": settings.effective_memory_mode, "categories": CATEGORIES,
@@ -377,6 +382,11 @@ def create_app(settings=None, token=None, engine=None):
                       {"value": "newest", "label": "Newest observed"},
                       {"value": "brand", "label": "Brand A-Z"}],
         }
+
+    @app.get("/api/catalog/featured", dependencies=auth)
+    async def catalog_featured(limit: int = 8):
+        """Saved products for the scroll showcase; never triggers a scrape."""
+        return {"products": await asyncio.to_thread(catalog.featured, limit)}
 
     @app.get("/api/catalog/facets", dependencies=auth)
     async def catalog_facets(brand: str | None = None, category: str | None = None,

@@ -17,6 +17,10 @@ class Settings:
     memory_mode: str | None = None
     offline: bool = True
     max_upload_mb: int = 15
+    # Denoising solver. DDIM needs 30-50 steps to resolve detail; the higher-order
+    # multistep solvers reach the same result in roughly half the steps, which is
+    # the difference between a ~30 s and a ~15 s still at 768x1024.
+    scheduler: str = "dpmpp"
 
     @property
     def effective_memory_mode(self):
@@ -34,9 +38,12 @@ class Settings:
             mode = ('sequential' if legacy == '1' else 'resident') if legacy is not None else 'staged'
         if mode not in ('staged', 'sequential', 'resident'):
             raise ValueError('EDGEAI_MEMORY must be staged, sequential or resident')
+        scheduler = (os.getenv('EDGEAI_SCHEDULER') or 'dpmpp').lower()
+        if scheduler not in ('dpmpp', 'unipc', 'ddim'):
+            raise ValueError('EDGEAI_SCHEDULER must be dpmpp, unipc or ddim')
         return cls(model_dir=Path(os.getenv("EDGEAI_MODELS", ROOT / "models")),
                    data_dir=Path(os.getenv("EDGEAI_DATA", ROOT / "data")),
-                   offload=mode != "resident", memory_mode=mode)
+                   offload=mode != "resident", memory_mode=mode, scheduler=scheduler)
 
     def prepare_environment(self):
         # Set before importing transformers / huggingface_hub.
@@ -47,5 +54,8 @@ class Settings:
             os.environ["TRANSFORMERS_OFFLINE"] = "1"
 
 CATEGORIES = ("upper", "lower", "overall")
-PRESETS = {"draft": (384, 512, 20), "balanced": (512, 768, 30),
-           "quality": (768, 1024, 50), "dress": (576, 768, 35)}
+# Step counts are paired with the solver, not chosen in isolation. These are
+# tuned for the DPM-Solver++ 2M Karras default; with EDGEAI_SCHEDULER=ddim they
+# are too few and detail is lost, so raise them if you switch back.
+PRESETS = {"draft": (384, 512, 14), "balanced": (512, 768, 18),
+           "quality": (768, 1024, 24), "dress": (576, 768, 20)}

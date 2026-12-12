@@ -117,6 +117,8 @@ export interface SearchPartial {
   message?: string;
 }
 
+export interface StepProgress { step: number; total: number }
+
 export interface Job {
   id: string;
   state: string;
@@ -125,8 +127,8 @@ export interface Job {
   finished: number | null;
   error: string | null;
   cancel_requested: boolean;
-  /** Live snapshot while a catalog search is still running. */
-  partial?: SearchPartial | null;
+  /** Live snapshot while a job is still running (catalog search or denoising). */
+  partial?: SearchPartial | StepProgress | null;
   result?: {
     image: string; mask: string; raw: string; preparation?: string | null;
     parsing?: string | null; condition?: string | null;
@@ -203,6 +205,8 @@ export const api = {
       method: 'POST', body: JSON.stringify(body),
     }),
   searchStatus: (id: string) => request<Job>(`/api/catalog/search/${id}`),
+  featured: (limit = 8) =>
+    request<{ products: Product[] }>(`/api/catalog/featured?limit=${limit}`),
   facets: (params: Partial<SearchParams>) => {
     const query = new URLSearchParams();
     for (const [key, value] of Object.entries(params)) {
