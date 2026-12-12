@@ -12,6 +12,9 @@ from clothing_pipeline import fx
 from clothing_pipeline.attributes import quality_label
 from datetime import datetime, timezone
 
+# Hosted rows point at their bytes in the database instead of a local file.
+POSTGRES_IMAGE_PREFIX = "pg:"
+
 
 def run_async(coro):
     try:
@@ -45,22 +48,30 @@ BOOL_FILTERS = ('available_only',)
 
 
 class ClothingPipeline:
-    def __init__(self, db_path=None, image_dir=None):
-        self.db = ProductDB(db_path=Path(db_path or DB_PATH))
+    def __init__(self, db_path=None, image_dir=None, database=None):
+        # `db_path` may be a Postgres URL on a hosted deployment.
+        self.db = ProductDB(db_path=db_path or DB_PATH, database=database)
         self.engine = SearchEngine(self.db)
         self.image_dir = Path(image_dir or IMAGE_DIR)
         self.search_lock = threading.Lock()
+
+    @property
+    def hosted(self) -> bool:
+        return bool(getattr(self.db, "is_postgres", False))
 
     def _usable(self, products, display_currency='INR'):
         results = []
         for p in products:
             if not p.image_path or (p.metadata or {}).get('is_placeholder') or p.source == 'fallback':
                 continue
-            try:
-                if not verify_local_image_cached(p.image_path, self.image_dir):
+            if not p.image_path.startswith(POSTGRES_IMAGE_PREFIX):
+                # A hosted row carries its bytes in the database and was validated
+                # before it was published; there is no local file to re-check.
+                try:
+                    if not verify_local_image_cached(p.image_path, self.image_dir):
+                        continue
+                except (OSError, ValueError):
                     continue
-            except (OSError, ValueError):
-                continue
             d = p.to_dict()
             d['tryon_category'] = tryon_category(p.category, p.title)
             d['tryon_supported'] = d['tryon_category'] is not None

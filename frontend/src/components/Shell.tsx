@@ -221,6 +221,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const identity = (status?.identity ?? null) as Identity | null;
   const remaining = (status?.remaining ?? null) as Record<string, number | null> | null;
   const rendersLeft = remaining?.render ?? null;
+  const canRender = ((status?.deployment ?? null) as { diffusion?: boolean } | null)
+    ?.diffusion !== false;
 
   return (
     <div className="relative min-h-full">
@@ -282,10 +284,13 @@ export function Shell({ children }: { children: React.ReactNode }) {
               ? (identity?.kind === 'operator' ? 'This machine'
                 : identity?.name || identity?.email || 'Signed in')
               : 'Sign in'}
-            {paired && rendersLeft !== null && rendersLeft !== undefined && (
+            {paired && canRender && rendersLeft !== null && rendersLeft !== undefined && (
               <span className="text-muted/60">· {rendersLeft} renders left</span>
             )}
-            {paired && !modelsReady && (
+            {paired && !canRender && (
+              <span className="text-muted/60">· browse only</span>
+            )}
+            {paired && canRender && !modelsReady && (
               <span className="text-muted/60">· no weights</span>
             )}
           </button>

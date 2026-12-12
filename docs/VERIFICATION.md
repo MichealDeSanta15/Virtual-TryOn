@@ -266,3 +266,42 @@ staged-placement test were skipped. Earlier GPU/memory checks are historical, no
 there. No physical phone/Windows camera or GPU inference test was performed in that run.
 Compilation and both JavaScript syntax checks passed. See `CAMERA_ORIENTATION.md`
 and `camera-orientation-verification.json` for details and physical-rotation limits.
+
+## Follow-up: Postgres, the hosted tier and Vercel
+
+**209 passed, 8 skipped** on SQLite (the 8 are the Postgres suite, which needs
+`TEST_DATABASE_URL`). With a real Postgres the same suite is **217 passed**: CI runs a
+`postgres:16` service container and fails if those tests skip, so a skip can never be
+mistaken for a pass.
+
+Verified against **PostgreSQL 16.2** on this machine, not only reviewed:
+
+- **One SQL, two engines.** `edgeai/db.py` reproduces the sqlite3 surface on psycopg:
+  `?` and `:name` placeholders, `row["column"]` *and* `row[0]`, `executescript`. The
+  catalogue's search, filters, facets, sorting, cache, looks and favourites were executed
+  unchanged on Postgres — including the upsert, which returns `RETURNING id` on both.
+  Three dialect bugs were found and fixed by running it: `now()::text` being read as a
+  named parameter, `hit_count` being ambiguous inside `ON CONFLICT DO UPDATE`, and a
+  failed statement poisoning the rest of that thread's transaction.
+- **Publishing.** `scripts/publish_catalog.py` copied 120 real products from the laptop's
+  catalogue into Postgres (rows + re-encoded photos), and the hosted app then served
+  those searches, thumbnails, and garment selections from the database alone.
+- **Uploads without a disk.** The browser journey below uploaded nothing to a filesystem:
+  `PostgresStorage` held the bytes, `/api/session` cleared only the caller's rows, and
+  another account's key was a 404.
+- **Hosted capability gate.** With a Postgres URL and no weights, `/api/status` reports
+  `deployment: {camera: false, diffusion: false, live_search: false, database: postgres,
+  blob: postgres}`; `/api/jobs` and `/api/camera/open` answer **503** with a reason, and a
+  live search request is downgraded to the saved catalogue rather than attempted.
+- **Hosted UI, in Chromium.** Account sign-up, the disabled live-scan checkbox with its
+  explanation, a search returning 7 garments with **7/7 images loaded from the database**,
+  the Studio's weights banner with `Generate` disabled, and 0 px mobile overflow. No page
+  errors.
+
+Still not verified:
+
+- **Vercel itself.** The deployment is configured (`vercel.json`,
+  `[tool.vercel] entrypoint`, `api/index.py`, `docs/VERCEL.md`) and the same ASGI app was
+  run under uvicorn exactly as the function would, but no deploy was made from this
+  machine: that needs the account that owns the project.
+- **The Docker image** is built and booted in CI, not on this laptop (no Docker here).

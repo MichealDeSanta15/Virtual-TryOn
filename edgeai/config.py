@@ -31,6 +31,17 @@ class Settings:
     allow_signup: bool = True
     unlimited: tuple = ()
     hourly_limits: dict = field(default_factory=lambda: dict(HOUR_LIMITS), compare=False)
+    # Hosted mode. `database_url` moves the catalogue and the accounts onto a
+    # network database; `blob` decides where uploaded and rendered images live
+    # ('auto' = the database whenever one is configured, else the local disk).
+    database_url: str | None = None
+    blob: str = "auto"
+    # Live storefront scanning needs a real browser, which a hosted function does
+    # not have. 'auto' turns it off exactly when a database says "hosted".
+    live_search: str = "auto"
+    # A hosted function has no camera device either. 'auto' turns the camera
+    # routes off exactly when a database says "hosted".
+    camera: str = "auto"
 
     @property
     def effective_memory_mode(self):
@@ -70,10 +81,50 @@ class Settings:
                         raise ValueError(f'EDGEAI_LIMITS: {name} needs a whole number')
                     limits[name] = int(value)
         allow_signup = (os.getenv('EDGEAI_ALLOW_SIGNUP') or '1').lower() not in ('0', 'false', 'no', 'off')
+        database_url = os.getenv('DATABASE_URL') or os.getenv('EDGEAI_DATABASE_URL')
+        blob = (os.getenv('EDGEAI_BLOB') or 'auto').lower()
+        if blob not in ('auto', 'disk', 'postgres'):
+            raise ValueError('EDGEAI_BLOB must be auto, disk or postgres')
+        if blob == 'postgres' and not database_url:
+            raise ValueError('EDGEAI_BLOB=postgres needs DATABASE_URL')
+        live_search = (os.getenv('EDGEAI_LIVE_SEARCH') or 'auto').lower()
+        if live_search not in ('auto', 'on', 'off'):
+            raise ValueError('EDGEAI_LIVE_SEARCH must be auto, on or off')
+        camera = (os.getenv('EDGEAI_CAMERA') or 'auto').lower()
+        if camera not in ('auto', 'on', 'off'):
+            raise ValueError('EDGEAI_CAMERA must be auto, on or off')
         return cls(model_dir=Path(os.getenv("EDGEAI_MODELS", ROOT / "models")),
                    data_dir=Path(os.getenv("EDGEAI_DATA", ROOT / "data")),
                    offload=mode != "resident", memory_mode=mode, scheduler=scheduler,
-                   allow_signup=allow_signup, hourly_limits=limits)
+                   allow_signup=allow_signup, hourly_limits=limits,
+                   database_url=database_url, blob=blob, live_search=live_search,
+                   camera=camera)
+
+    @property
+    def allows_live_search(self) -> bool:
+        if self.live_search == 'on':
+            return True
+        if self.live_search == 'off':
+            return False
+        return not self.uses_database
+
+    @property
+    def allows_camera(self) -> bool:
+        if self.camera == 'on':
+            return True
+        if self.camera == 'off':
+            return False
+        return not self.uses_database
+
+    @property
+    def uses_database(self) -> bool:
+        return bool(self.database_url)
+
+    @property
+    def blob_backend(self) -> str:
+        if self.blob != 'auto':
+            return self.blob
+        return 'postgres' if self.uses_database else 'disk'
 
     def prepare_environment(self):
         # Set before importing transformers / huggingface_hub.

@@ -26,7 +26,6 @@ import hmac
 import logging
 import re
 import secrets
-import sqlite3
 import threading
 import time
 import uuid
@@ -52,7 +51,7 @@ _EMAIL = re.compile(r"^[^@\s]+@[^@\s.]+(\.[^@\s.]+)+$")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
     id            TEXT PRIMARY KEY,
-    email         TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    email         TEXT NOT NULL UNIQUE,
     name          TEXT,
     password_hash TEXT NOT NULL,
     created_at    REAL NOT NULL,
@@ -66,6 +65,29 @@ CREATE TABLE IF NOT EXISTS sessions (
     expires_at REAL NOT NULL,
     last_seen  REAL NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+"""
+
+# Same tables, Postgres types. Emails are stored lower-cased by normalise_email,
+# so the UNIQUE constraint is case-insensitive in practice without needing
+# COLLATE NOCASE (which Postgres spells differently).
+POSTGRES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+    id            TEXT PRIMARY KEY,
+    email         TEXT NOT NULL UNIQUE,
+    name          TEXT,
+    password_hash TEXT NOT NULL,
+    created_at    DOUBLE PRECISION NOT NULL,
+    disabled      INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    label      TEXT,
+    created_at DOUBLE PRECISION NOT NULL,
+    expires_at DOUBLE PRECISION NOT NULL,
+    last_seen  DOUBLE PRECISION NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 """
@@ -121,19 +143,29 @@ def check_password(password: str) -> str:
 
 
 class Accounts:
-    """SQLite-backed accounts and sessions. One row per person, one per browser."""
+    """Accounts and sessions, on SQLite locally or Postgres when deployed.
 
-    def __init__(self, path):
-        self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+    One connection is held open and every method takes the same lock: session
+    checks are tiny, and a free-tier Postgres eats the round trip if you open a
+    connection per request. The lock is what makes one shared connection safe
+    across the thread pool FastAPI runs synchronous handlers in.
+    """
+
+    def __init__(self, path=None, database=None):
+        from .db import Database
+        self.db = database or Database(path)
+        self.path = None if self.db.is_postgres else Path(self.db.dsn)
+        if self.path is not None:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
-        self.conn = sqlite3.connect(str(self.path), check_same_thread=False)
-        self.conn.row_factory = sqlite3.Row
+        self.conn = self.db.connection()
         with self.lock:
-            self.conn.execute("PRAGMA journal_mode=WAL")
-            self.conn.execute("PRAGMA foreign_keys=ON")
-            self.conn.executescript(SCHEMA)
+            self.conn.executescript(POSTGRES_SCHEMA if self.db.is_postgres else SCHEMA)
             self.conn.commit()
+
+    @property
+    def is_postgres(self) -> bool:
+        return self.db.is_postgres
 
     # ── rows ─────────────────────────────────────────────────────────────
     @staticmethod
@@ -144,7 +176,7 @@ class Accounts:
     def _user(self, email: str):
         with self.lock:
             return self.conn.execute(
-                "SELECT * FROM users WHERE email = ? COLLATE NOCASE", (email,)).fetchone()
+                "SELECT * FROM users WHERE email = ?", (email,)).fetchone()
 
     def user(self, user_id: str) -> dict | None:
         with self.lock:
