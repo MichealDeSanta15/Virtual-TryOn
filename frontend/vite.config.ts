@@ -22,6 +22,12 @@ export default defineConfig({
       },
     },
   },
+  worker: {
+    // The pose worker must be classic, not a module worker: MediaPipe loads its
+    // WASM runtime with importScripts, which module workers reject. Keeping the
+    // format explicit means a future default change cannot silently break that.
+    format: 'iife',
+  },
   server: {
     port: 5173,
     proxy: {

@@ -140,8 +140,13 @@ export class GarmentRenderer {
     const gl = this.gl;
     if (this.colourTex) gl.deleteTexture(this.colourTex);
     this.colourTex = uploadTexture(gl, colour);
+    // A garment without a mask must clear any previous mask, or the shader keeps
+    // sampling a stale alpha texture from the last garment.
+    if (this.alphaTex) {
+      gl.deleteTexture(this.alphaTex);
+      this.alphaTex = null;
+    }
     if (alpha) {
-      if (this.alphaTex) gl.deleteTexture(this.alphaTex);
       this.alphaTex = uploadTexture(gl, alpha);
     }
   }
@@ -222,6 +227,13 @@ export class GarmentRenderer {
     if (this.alphaTex) {
       gl.activeTexture(gl.TEXTURE2);
       gl.bindTexture(gl.TEXTURE_2D, this.alphaTex);
+      gl.uniform1i(this.loc.uAlpha!, 2);
+    } else {
+      // Point the sampler at a bound texture anyway. An unbound sampler reads as
+      // opaque white on some drivers, which is exactly how a garment turns into
+      // a solid rectangle.
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, this.colourTex);
       gl.uniform1i(this.loc.uAlpha!, 2);
     }
 

@@ -2,6 +2,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { detect, disposePose, loadPose } from '../ar/pose';
 import { GarmentRenderer } from '../ar/renderer';
+import { matteGarment } from '../ar/matte';
 import {
   buildMesh, garmentQuad, QuadSmoother, readPose,
   type GarmentCategory, type Landmark,
@@ -20,6 +21,11 @@ export function Mirror() {
   const smoother = useRef(new QuadSmoother());
   const raf = useRef(0);
   const stream = useRef<MediaStream | null>(null);
+  // Whether the current garment has a keyed-out alpha mask. Held in a ref
+  // because the render loop reads it every frame and must not re-subscribe.
+  const hasAlpha = useRef(false);
+  // Mirrors `status` so the render loop can skip redundant React updates.
+  const statusRef = useRef<Status>('idle');
 
   const [status, setStatus] = useState<Status>('idle');
   const [category, setCategory] = useState<GarmentCategory>('upper');
@@ -41,7 +47,11 @@ export function Mirror() {
     try {
       const blob = await api.productImage(selected.id);
       const bitmap = await createImageBitmap(blob);
-      rendererRef.current?.setGarment(bitmap, null);
+      // Catalog photos are shot on white; key the backdrop out and crop to the
+      // garment, or the quad renders as a white card over the body.
+      const matted = await matteGarment(bitmap);
+      rendererRef.current?.setGarment(matted.colour, matted.alpha);
+      hasAlpha.current = matted.alpha !== null;
       setGarmentReady(true);
     } catch {
       notify('Could not load the garment image for preview', 'error');
@@ -84,9 +94,14 @@ export function Mirror() {
     const renderer = rendererRef.current;
     if (!video || !canvas || !renderer) return;
 
-    let last = performance.now();
     let frames = 0;
-    let fpsAt = last;
+    let fpsAt = performance.now();
+
+    // `detect` hands the frame to a worker and returns the newest landmarks
+    // without blocking, so this loop always runs at display rate. The last pose
+    // is reused between results and the smoother turns that into continuous
+    // motion, which is why inference no longer has to match the refresh rate.
+    let landmarks: Landmark[] | undefined;
 
     const tick = () => {
       raf.current = requestAnimationFrame(tick);
@@ -98,23 +113,32 @@ export function Mirror() {
       renderer.resize(width, height);
 
       const now = performance.now();
-      const { landmarks } = detect(video, now);
-      const pose = readPose(landmarks ?? undefined);
+      const result = detect(video, now);
+      if (result.landmarks) landmarks = result.landmarks;
+
+      const pose = readPose(landmarks);
       const fresh = pose.ready;
 
       const quad = fresh
         ? smoother.current.step(garmentQuad(pose, category))
-        : smoother.current.step(fallbackQuad(landmarks ?? undefined, category));
+        : smoother.current.step(fallbackQuad(landmarks, category));
 
       const mesh = buildMesh(quad as Landmark[], 12, 18, 0.05, 0);
 
       renderer.render(video, mesh, {
         feather, shade, opacity,
-        hasAlpha: false,
+        hasAlpha: hasAlpha.current,
         bodyBox: [0, 0, 1, 1],
       });
 
-      setStatus(fresh ? 'tracking' : 'nobody');
+      // Only re-render React when the label actually changes. Calling setStatus
+      // every frame re-rendered the whole view at video rate and was the single
+      // largest cost in the loop (it also made the FPS badge dishonest).
+      const next = fresh ? 'tracking' : 'nobody';
+      if (next !== statusRef.current) {
+        statusRef.current = next;
+        setStatus(next);
+      }
 
       frames++;
       if (now - fpsAt > 700) {
@@ -122,7 +146,6 @@ export function Mirror() {
         frames = 0;
         fpsAt = now;
       }
-      last = now;
     };
     cancelAnimationFrame(raf.current);
     tick();

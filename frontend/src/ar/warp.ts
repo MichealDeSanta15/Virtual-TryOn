@@ -112,15 +112,14 @@ export function garmentQuad(pose: PoseFrame, category: GarmentCategory): Landmar
   const sw = pose.shoulderWidth;
   const hw = pose.hipWidth;
 
-  // Garments sit outside the shoulder joints a little, not inside.
+  // Slightly inside the shoulder joints. Fabric reaching past them would hang
+  // in mid-air beside the arms, which a 2D warp cannot disguise.
   const topInset = 1 - rig.shoulderInset;
   const topHalf = (sw / 2) * topInset;
   const bottomHalf = (hw / 2) * (1 + rig.flare);
 
   const topY = pose.shoulderMid.y - pose.torsoLength * rig.collarLift;
-  const bottomY = category === 'upper'
-    ? pose.hipMid.y + pose.torsoLength * rig.hemDrop
-    : pose.hipMid.y + pose.torsoLength * rig.hemDrop;
+  const bottomY = pose.hipMid.y + pose.torsoLength * rig.hemDrop;
 
   const halfHeight = Math.max(1e-4, bottomY - topY);
   // Leaning: shift the hem with the body's tilt so the garment does not stay
