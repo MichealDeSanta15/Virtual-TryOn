@@ -97,8 +97,16 @@ class MaskRequest(BaseModel):
     sleeves: bool = False
 
 
+CameraOrientation = Literal["source", "portrait_cw", "portrait_ccw", "cw90", "ccw90", "180"]
+
+
 class CameraRequest(BaseModel):
     source: str = Field(default="0", max_length=512)
+    orientation: CameraOrientation | None = None
+
+
+class CameraOrientationRequest(BaseModel):
+    orientation: CameraOrientation
 
 
 class OfferRequest(BaseModel):
@@ -732,9 +740,19 @@ def create_app(settings=None, token=None, engine=None, accounts=None, limiter=No
         if camera:
             await asyncio.to_thread(camera.release)
         source = int(req.source) if req.source.isdigit() else req.source
+        if req.orientation is not None:
+            frames.set_orientation(req.orientation)
         camera = OpenCVCamera(source, frames).start()
         camera_owner = owner
         return {"status": "opening"}
+
+    @app.post("/api/camera/orientation", dependencies=auth)
+    async def camera_orientation(req: CameraOrientationRequest, request: Request):
+        # Shared by preview and saved capture; never a browser-only CSS transform.
+        if camera_owner is not None and camera_owner != mine(request):
+            raise HTTPException(409, "The camera is being used by another account")
+        frames.set_orientation(req.orientation)
+        return frames.status()
 
     @app.post("/api/camera/offer", dependencies=auth)
     async def offer(req: OfferRequest, request: Request):
@@ -769,10 +787,12 @@ def create_app(settings=None, token=None, engine=None, accounts=None, limiter=No
         ok, frame = frames.read()
         if not ok:
             return Response(status_code=204)
-        # Small monitor preview; original captured frame is retained separately.
+        # Orient first (LatestFrame.read), then bound BOTH portrait/landscape preview.
+        # Capture retains the full oriented image, subject to its normal 2048px limit.
         h, w = frame.shape[:2]
-        if w > 800:
-            frame = cv2.resize(frame, (800, round(h*800/w)))
+        if max(w, h) > 800:
+            scale = 800 / max(w, h)
+            frame = cv2.resize(frame, (max(1, round(w*scale)), max(1, round(h*scale))))
         ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
         if not ok:
             raise HTTPException(500, "JPEG encode failed")
@@ -789,7 +809,7 @@ def create_app(settings=None, token=None, engine=None, accounts=None, limiter=No
             raise HTTPException(409, "No fresh camera frame. Pair a phone or open a webcam.")
         image = bgr_to_pil(frame)
         image.thumbnail((2048, 2048))
-        return {"id": own.save(image)}
+        return {"id": own.save(image), "width": image.width, "height": image.height}
 
     @app.delete("/api/session", dependencies=auth)
     async def clear_session(request: Request):

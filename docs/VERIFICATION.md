@@ -251,3 +251,18 @@ RTX 5060 Laptop GPU, `staged` offload and `channels_last` on.
   `/api/session` clears only the caller's files. Verified in the browser: register →
   chip shows the account and its remaining renders → reload keeps the session → sign
   out returns to the sign-in form.
+
+## Follow-up: portrait camera orientation
+
+Added 16 passing camera-orientation tests and an actual browser/API check with a
+synthetic sideways test frame (768×512). Preview and saved capture/editor both became
+512×768 portrait without CSS rotation, stretching or cropping. Source-mode reset,
+remembered preference, mobile width and no JS errors were verified. The synthetic
+camera fixture is not a production source and is excluded from source archives.
+
+At the time, the Linux sandbox result was **137 passed, 2 skipped, 1 warning**. Torch
+was not installed in that sandbox instance: the offload-runtime module and one
+staged-placement test were skipped. Earlier GPU/memory checks are historical, not rerun
+there. No physical phone/Windows camera or GPU inference test was performed in that run.
+Compilation and both JavaScript syntax checks passed. See `CAMERA_ORIENTATION.md`
+and `camera-orientation-verification.json` for details and physical-rotation limits.
