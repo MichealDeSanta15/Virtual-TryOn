@@ -170,7 +170,7 @@ class FeedTransport:
         self.calls.append(url)
         if '/products.json?' in url: return 200,json.dumps({'products':[self.raw]}).encode(),url
         return 200,b'Shopify.currency = {"active":"INR"};',url
-    async def download_image(self,url):
+    async def download_image(self,url,**kw):
         self.downloads.append(url)
         p=self.tmp_path/'photo.png';Image.new('RGB',(100,150)).save(p)
         return str(p)
@@ -270,3 +270,26 @@ def test_orchestrator_isolates_one_failed_store(pipe, monkeypatch):
     # One status per default source. The registry is the source of truth, so this
     # tracks store additions instead of hard-coding a number that silently rots.
     assert len(report['sources'])==len(DEFAULT_SOURCES)
+
+
+def test_live_search_streams_usable_products_before_it_finishes(pipe, monkeypatch):
+    """A slow store must not hide the products the fast stores already found."""
+    from clothing_pipeline.scraper.shopify import PublicFeedScraper
+    p=seed(pipe,'Streamed Shirt')
+    async def scrape(self,query):
+        rows=[p] if self.source_name=='nobero' else []
+        self.status.update(status='ok' if rows else 'empty',usable=len(rows))
+        return rows
+    monkeypatch.setattr(PublicFeedScraper,'scrape',scrape)
+    updates=[]
+    pipe.search_report('shirt','5000',progress=updates.append)
+    partials=[u['partial'] for u in updates
+              if isinstance(u,dict) and u.get('stage')=='live_partial']
+    assert partials, 'a live search must publish snapshots while it runs'
+    streamed=[item for partial in partials for item in partial['products']]
+    assert streamed and all(item['id']==p.id for item in streamed), \
+        'streamed rows need database ids so thumbnails can load mid-search'
+    assert all(partial['stores_total']==len(DEFAULT_SOURCES) for partial in partials)
+    # Every store reports exactly once, and the snapshot count only grows.
+    counts=[len(partial['sources']) for partial in partials]
+    assert counts==sorted(set(counts)) and counts[-1]==len(DEFAULT_SOURCES)

@@ -15,6 +15,13 @@ photos feed straight into try-on. No API key, no paid proxy, no account.
 vocabulary and UI all derive from one declarative store list.
 [Full catalog/API guide](docs/CATALOG_INTEGRATION.md).
 
+**Streaming live search:** a live scan publishes products as each storefront
+finishes instead of waiting for the slowest one, so the grid fills within
+seconds of pressing search. Image transfers are paced per retailer rather than
+per shared CDN host, and validating a photo is memoised, so refining a filter or
+changing the sort re-queries the saved catalog instead of re-reading the feeds.
+Details in [docs/LIVE_CATALOG.md](docs/LIVE_CATALOG.md).
+
 **AR + new UI:** the studio is now a Vite + React + Three.js app in `frontend/`,
 built into `edgeai/web/dist` and served by the existing Python service. It adds a
 **pose-anchored AR mirror** (MediaPipe in the browser, 2D garment warp at video

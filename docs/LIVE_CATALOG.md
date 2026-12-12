@@ -79,6 +79,28 @@ to be INR — a wrong price is worse than a skipped product.
 - A store can disappear because its public feed changed. That is reported, not
   papered over.
 
+## Store pacing and streaming
+
+Two details decide whether a live scan feels instant or stuck, and both are
+measurable rather than assumed.
+
+- **Images are paced per retailer, not per CDN host.** Every Shopify store's
+  photos resolve to `cdn.shopify.com`. Keying the rate limiter by hostname put
+  all sixteen stores into one 1 req/s queue, which serialised a scan into several
+  minutes and pushed each store past its own deadline. Images are now paced per
+  store (`IMAGE_MIN_DELAY`); a declared `Crawl-delay` still raises that store's
+  floor, so a retailer that asks to be read slowly is still read slowly.
+- **Results stream.** Each store is written to the database as it finishes, and
+  the search job exposes a snapshot (`partial`) that the UI renders immediately.
+  A snapshot's rows already carry database ids, so thumbnails load while the
+  remaining stores are still being read.
+- **Validation is memoised.** `verify_local_image_cached` remembers the answer
+  against `(path, size, mtime)`, so filtering or sorting does not re-decode
+  hundreds of photos.
+
+`ScraperOrchestrator.STORE_DEADLINE` bounds one store; the orchestrator keeps
+whatever that store already downloaded.
+
 ## Removed stores
 
 | Store | Reason |

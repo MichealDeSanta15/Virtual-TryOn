@@ -105,3 +105,22 @@ def test_worker_error_recovery():
         a=w.submit(value=0);w.pending.join();assert w.get(a)['state']=='failed'
         b=w.submit(value=9);w.pending.join();assert w.get(b)['result']==9
     finally:w.close()
+
+
+def test_worker_publishes_partial_while_running():
+    """A long job can expose progress data before it returns its result."""
+    entered=threading.Event();release=threading.Event()
+    def run(progress, value):
+        progress({'stage':'reading','partial':{'total':2}})
+        entered.set();release.wait(3);return value
+    w=TryOnWorker(run)
+    try:
+        job=w.submit(value={'total':9})
+        assert entered.wait(1)
+        mid=w.get(job)
+        assert mid['state']=='reading' and mid['partial']=={'total':2}
+        assert mid['result'] is None
+        release.set();w.pending.join()
+        done=w.get(job)
+        assert done['state']=='done' and done['result']=={'total':9}
+    finally:release.set();w.close()

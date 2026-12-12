@@ -17,6 +17,7 @@ export function Lookbook() {
   const select = useStore(s => s.select);
   const toggleFavourite = useStore(s => s.toggleFavourite);
   const notify = useStore(s => s.notify);
+  const navigate = useStore(s => s.navigate);
 
   const refresh = async () => {
     setLoading(true);
@@ -98,7 +99,15 @@ export function Lookbook() {
           <motion.div key="looks" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
             {looks.length === 0 ? (
               <Empty title="No renders yet"
-                     body="Generate a try-on in the Studio and save it here to build your lookbook." />
+                     body="Generate a try-on in the Studio and save it here to build your lookbook."
+                     action={<>
+                       <button className="btn-primary" onClick={() => navigate('studio')}>
+                         Open the Studio
+                       </button>
+                       <button className="btn-ghost" onClick={() => navigate('discover')}>
+                         Find a garment
+                       </button>
+                     </>} />
             ) : (
               <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
                 {looks.map(look => (
@@ -113,7 +122,12 @@ export function Lookbook() {
           <motion.div key="favourites" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
             {favourites.length === 0 ? (
               <Empty title="Nothing saved yet"
-                     body="Tap the heart on any product in Discover to keep it for later." />
+                     body="Tap the heart on any product in Discover to keep it for later."
+                     action={
+                       <button className="btn-primary" onClick={() => navigate('discover')}>
+                         Browse Discover
+                       </button>
+                     } />
             ) : (
               <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
                 {favourites.map(product => (
@@ -130,11 +144,18 @@ export function Lookbook() {
   );
 }
 
-function Empty({ title, body }: { title: string; body: string }) {
+function Empty({ title, body, action }: {
+  title: string; body: string; action?: React.ReactNode;
+}) {
   return (
-    <div className="rounded-2xl border border-line bg-panel/40 p-10 text-center">
-      <p className="font-display text-3xl">{title}</p>
-      <p className="mx-auto mt-2 max-w-sm text-sm text-muted">{body}</p>
+    <div className="relative overflow-hidden rounded-2xl border border-line bg-panel/40 p-10 text-center">
+      <div className="pointer-events-none absolute -top-24 left-1/2 h-56 w-56 -translate-x-1/2
+                      rounded-full bg-lime/10 blur-3xl" />
+      <p className="relative font-display text-3xl">{title}</p>
+      <p className="relative mx-auto mt-2 max-w-sm text-sm leading-relaxed text-muted">{body}</p>
+      {action && (
+        <div className="relative mt-5 flex flex-wrap justify-center gap-2">{action}</div>
+      )}
     </div>
   );
 }

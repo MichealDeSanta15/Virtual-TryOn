@@ -9,6 +9,7 @@ import {
 } from '../ar/warp';
 import { api } from '../lib/api';
 import { useStore } from '../lib/store';
+import { HeroCanvas } from '../components/HeroCanvas';
 
 type Status = 'idle' | 'loading' | 'tracking' | 'nobody' | 'error';
 
@@ -237,10 +238,27 @@ export function Mirror() {
                 </div>
               )}
               {status === 'idle' && (
-                <div className="absolute inset-0 grid place-items-center">
-                  <div className="text-center">
-                    <p className="font-display text-2xl">Ready when you are.</p>
-                    <p className="mt-1 text-xs text-muted">Nothing is uploaded. Frames stay in this tab.</p>
+                <div className="absolute inset-0 overflow-hidden">
+                  <HeroCanvas className="absolute inset-0 h-full w-full" />
+                  <div className="absolute inset-0 bg-gradient-to-t from-ink/95 via-ink/45 to-ink/75" />
+                  <div className="relative grid h-full place-items-center px-6 text-center">
+                    <div>
+                      <span className="eyebrow">Live preview · processed on this device</span>
+                      <p className="mt-2 font-display text-3xl sm:text-4xl">Ready when you are.</p>
+                      <p className="mx-auto mt-3 max-w-sm text-xs leading-relaxed text-muted">
+                        Stand back so your head, shoulders and hips are in frame, then pick a
+                        garment in Discover. Nothing is uploaded — frames stay in this tab.
+                      </p>
+                      <div className="mt-5 flex flex-wrap items-center justify-center gap-2 text-[10px]">
+                        {['Stand back', 'Shoulders in frame', 'Choose a garment'].map(step => (
+                          <span key={step}
+                                className="rounded-full border border-line/70 bg-ink/60 px-2.5 py-1
+                                           text-muted backdrop-blur">
+                            {step}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
                   </div>
                 </div>
               )}

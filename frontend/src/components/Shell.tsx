@@ -141,7 +141,14 @@ export function Shell({ children }: { children: React.ReactNode }) {
         </div>
       </header>
 
-      <main className="mx-auto max-w-[1500px] px-4 pb-24 pt-6 sm:px-6">{children}</main>
+      <main className="relative mx-auto max-w-[1500px] px-4 pb-24 pt-6 sm:px-6">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 h-72
+                     bg-[radial-gradient(50%_70%_at_50%_0%,rgba(210,243,155,0.06),transparent_75%)]"
+        />
+        <div className="relative">{children}</div>
+      </main>
 
       <AnimatePresence>
         {toast && (

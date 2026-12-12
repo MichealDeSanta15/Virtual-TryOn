@@ -68,6 +68,17 @@ _RATE_NEXT = {}
 _RATE_BLOCKED = {}
 
 
+# Politeness budgets. Metadata, robots and page requests are limited per
+# destination host. Product images are different: they all resolve to a shared
+# retailer CDN (cdn.shopify.com), so keying them by host put every store in the
+# registry into one 1 req/s queue. A sixteen-store search then serialised into
+# several minutes and every store tripped its own deadline. Images are therefore
+# limited per *retailer* at a slightly tighter delay, which keeps each retailer
+# under ~1 req/s while letting independent stores make progress in parallel.
+METADATA_MIN_DELAY = 1.0
+IMAGE_MIN_DELAY = 0.3
+
+
 class RateLimiter:
     def __init__(self, min_delay=1.0, key=None):
         self.min_delay = min_delay
@@ -98,11 +109,16 @@ class SafeTransport:
     async def __aexit__(self, *args):
         pass  # Each bounded HTTP call owns and closes its session.
 
-    def limiter(self, url):
+    def limiter(self, url, key=None):
         host = urlsplit(url).hostname
-        return self.limits.setdefault(host, RateLimiter(key=host))
+        # A caller-supplied key groups requests that share a resource (product
+        # images across one retailer) instead of one queue per CDN hostname.
+        slot = key or host
+        delay = IMAGE_MIN_DELAY if key else METADATA_MIN_DELAY
+        return self.limits.setdefault(slot, RateLimiter(min_delay=delay, key=slot))
 
-    async def get(self, url, max_bytes=MAX_IMAGE_BYTES, respect_robots=True):
+    async def get(self, url, max_bytes=MAX_IMAGE_BYTES, respect_robots=True,
+                  limiter_key=None):
         current = url
         for _ in range(4):
             if not allowed_url(current): raise ValueError('Unapproved remote host or URL')
@@ -111,9 +127,9 @@ class SafeTransport:
                 cooldown = _RATE_BLOCKED.get(host, 0) - time.monotonic()
             if cooldown > 0:
                 raise ValueError(f'Retailer rate-limit cooldown: try again after {int(cooldown)+1} seconds')
-            if respect_robots and not await self.robots.can_fetch(current):
+            if respect_robots and not await self.robots.can_fetch(current, limiter_key):
                 raise ValueError('URL blocked or robots policy unavailable')
-            await self.limiter(current).wait()
+            await self.limiter(current, limiter_key).wait()
             from .public_http import fetch_public
             status, data, headers = await asyncio.to_thread(fetch_public, current, max_bytes)
             # Case-insensitive access regardless of the HTTP library's serialization.
@@ -140,8 +156,8 @@ class SafeTransport:
             return status, data, current
         raise ValueError('Too many redirects')
 
-    async def download_image(self, url):
-        status, data, _ = await self.get(url)
+    async def download_image(self, url, limiter_key=None):
+        status, data, _ = await self.get(url, limiter_key=limiter_key)
         if status != 200: raise ValueError(f'Image HTTP {status}')
         image = await asyncio.to_thread(normalized_image, data)
         self.image_dir.mkdir(parents=True,exist_ok=True)

@@ -19,6 +19,9 @@ class Job:
     result: object = None
     error: str | None = None
     cancelled: bool = False
+    # Latest in-progress snapshot, published by long jobs (a live catalog
+    # search) so a poll can render results before the job is done.
+    partial: object = None
 
 
 class BusyError(RuntimeError):
@@ -60,6 +63,7 @@ class TryOnWorker:
             return {"id": job.id, "state": job.state, "submitted": job.submitted,
                     "started": job.started, "finished": job.finished,
                     "result": job.result, "error": job.error,
+                    "partial": job.partial,
                     "cancel_requested": job.cancelled}
 
     def cancel(self, job_id):
@@ -72,8 +76,17 @@ class TryOnWorker:
                     job.state = "cancelling"
 
     def _stage(self, job, stage):
+        # A job may publish a bare stage name (diffusion, garment preparation)
+        # or a dict carrying a snapshot alongside the stage (live catalog
+        # search). Both keep the state machine in `job.state`.
         with self.lock:
-            job.state = "cancelling" if job.cancelled else stage
+            snapshot = stage.get('partial') if isinstance(stage, dict) else None
+            if isinstance(stage, dict):
+                stage = stage.get('stage')
+            if snapshot is not None:
+                job.partial = snapshot
+            if stage:
+                job.state = "cancelling" if job.cancelled else stage
 
     def _loop(self):
         while not self.stop_event.is_set():

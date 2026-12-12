@@ -68,7 +68,7 @@ STORES: tuple[Store, ...] = (
 )
 
 BY_SLUG = {s.slug: s for s in STORES}
-DEFAULT_SOURCES = tuple(s.slug for s in STORES if s.currency == "INR")
+DEFAULT_SOURCES = tuple(s.slug for s in STORES)
 LEGACY_SOURCES = ("myntra", "ajio", "amazon")
 # `ALL_SOURCES` is the full validation set: registry stores, the legacy browser
 # surfaces, and the local import target. Dropping the legacy slugs here rejected

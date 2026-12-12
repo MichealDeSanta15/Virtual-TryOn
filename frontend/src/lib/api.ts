@@ -41,6 +41,7 @@ export interface Product {
 
 export interface SourceStatus {
   source: string;
+  name?: string;
   status: string;
   message: string;
   found?: number;
@@ -105,6 +106,17 @@ export interface SearchReport {
   completed_at: string;
 }
 
+export interface SearchPartial {
+  products: Product[];
+  total: number;
+  sources: SourceStatus[];
+  stores_total?: number;
+  used_live?: boolean;
+  mode?: 'live' | 'local_cache';
+  query?: string;
+  message?: string;
+}
+
 export interface Job {
   id: string;
   state: string;
@@ -113,6 +125,8 @@ export interface Job {
   finished: number | null;
   error: string | null;
   cancel_requested: boolean;
+  /** Live snapshot while a catalog search is still running. */
+  partial?: SearchPartial | null;
   result?: {
     image: string; mask: string; raw: string; preparation?: string | null;
     parsing?: string | null; condition?: string | null;

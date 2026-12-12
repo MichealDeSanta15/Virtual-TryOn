@@ -25,11 +25,16 @@ export default {
           '0%': { transform: 'scale(.85)', opacity: '.7' },
           '100%': { transform: 'scale(1.6)', opacity: '0' },
         },
+        riseIn: {
+          '0%': { opacity: '0', transform: 'translateY(10px)' },
+          '100%': { opacity: '1', transform: 'translateY(0)' },
+        },
       },
       animation: {
         shimmer: 'shimmer 2.4s linear infinite',
         float: 'float 6s ease-in-out infinite',
         pulseRing: 'pulseRing 1.8s ease-out infinite',
+        riseIn: 'riseIn .5s cubic-bezier(.22,1,.36,1) both',
       },
     },
   },

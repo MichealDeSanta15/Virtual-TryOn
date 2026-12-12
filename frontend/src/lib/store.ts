@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { api, auth, type Facets, type Product, type SearchReport, type SortKey, type SourceStatus } from '../lib/api';
+import { api, auth, type Facets, type Product, type SearchPartial, type SearchReport, type SortKey, type SourceStatus } from '../lib/api';
 
 export type Route = 'discover' | 'mirror' | 'studio' | 'lookbook';
 
@@ -48,6 +48,10 @@ interface State {
   report: SearchReport | null;
   searching: boolean;
   searchError: string | null;
+  /** Products found so far while a live search is still streaming. */
+  liveTotal: number;
+  /** Number of stores the current search is reading, for a progress bar. */
+  storesTotal: number;
   page: number;
   selected: Product | null;
   favourites: Product[];
@@ -57,7 +61,7 @@ interface State {
   pair: () => Promise<boolean>;
   setFilters: (patch: Partial<Filters>) => void;
   resetFilters: () => void;
-  search: (opts?: { append?: boolean }) => Promise<void>;
+  search: (opts?: { append?: boolean; live?: boolean }) => Promise<void>;
   select: (product: Product | null) => void;
   toggleFavourite: (product: Product) => Promise<void>;
   loadFavourites: () => Promise<void>;
@@ -78,6 +82,8 @@ export const useStore = create<State>((set, get) => ({
   report: null,
   searching: false,
   searchError: null,
+  liveTotal: 0,
+  storesTotal: 0,
   page: 0,
   selected: null,
   favourites: [],
@@ -109,11 +115,14 @@ export const useStore = create<State>((set, get) => ({
 
   resetFilters: () => set({ filters: { ...DEFAULT_FILTERS }, page: 0 }),
 
-  search: async ({ append = false } = {}) => {
+  search: async ({ append = false, live } = {}) => {
     const { filters, page, results, searching } = get();
     if (searching) return;
+    // Refinements (sort, a filter chip, another page) must read what was just
+    // fetched. Only an explicit search re-scrapes the stores.
+    const useLive = live === undefined ? filters.live : live;
     const offset = append ? (page + 1) * 24 : 0;
-    set({ searching: true, searchError: null });
+    set({ searching: true, searchError: null, liveTotal: append ? get().liveTotal : 0 });
     try {
       const { id } = await api.searchCatalog({
         event: filters.event,
@@ -131,15 +140,28 @@ export const useStore = create<State>((set, get) => ({
         limit: 24,
         offset,
         display_currency: filters.display_currency,
-        live: filters.live,
+        live: useLive,
       });
-      const report = await pollSearch(id);
+      // Live search publishes a snapshot as each store finishes. Show those
+      // products while the rest are still being read, instead of a blank page
+      // and one spinner for the whole scrape.
+      const report = await pollSearch(id, partial => {
+        if (append) return;
+        set(state => ({
+          results: partial.products,
+          sources: partial.sources?.length ? partial.sources : state.sources,
+          liveTotal: partial.total ?? partial.products.length,
+          storesTotal: partial.stores_total ?? state.storesTotal,
+        }));
+      });
       set({
         results: append ? [...results, ...report.products] : report.products,
         facets: report.facets,
         sources: report.sources,
         report,
         searching: false,
+        liveTotal: report.total,
+        storesTotal: report.sources.length,
         page: append ? page + 1 : 0,
       });
     } catch (error) {
@@ -179,13 +201,18 @@ export const useStore = create<State>((set, get) => ({
   },
 }));
 
-async function pollSearch(id: string, retries = 0): Promise<SearchReport> {
+async function pollSearch(
+  id: string,
+  onPartial?: (partial: SearchPartial) => void,
+  retries = 0,
+): Promise<SearchReport> {
   const job = await api.searchStatus(id);
   if (job.state === 'done') return job.result as unknown as SearchReport;
   if (job.state === 'failed' || job.state === 'cancelled') {
     throw new Error(job.error || 'Search cancelled');
   }
-  if (retries > 200) throw new Error('Search is taking unusually long. Check the server log.');
-  await new Promise(resolve => setTimeout(resolve, 900));
-  return pollSearch(id, retries + 1);
+  if (job.partial && onPartial) onPartial(job.partial);
+  if (retries > 300) throw new Error('Search is taking unusually long. Check the server log.');
+  await new Promise(resolve => setTimeout(resolve, 700));
+  return pollSearch(id, onPartial, retries + 1);
 }

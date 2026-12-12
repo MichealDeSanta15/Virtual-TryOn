@@ -142,7 +142,7 @@ class SearchEngine:
 
         products = self.db.search_products(
             query=event, min_price_inr=lo, max_price_inr=hi, brand=brand,
-            category=category, color=color, source=source, limit=min(2000, limit * 40),
+            category=category, color=color, source=source, limit=min(2000, limit * 8),
             sort=sort or 'relevance',
             **{k: v for k, v in extra.items() if k in (
                 'color_family', 'pattern', 'fabric', 'sleeve', 'neckline',

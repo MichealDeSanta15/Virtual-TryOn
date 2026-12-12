@@ -3,6 +3,7 @@ import re
 from urllib.parse import urlsplit
 from protego import Protego
 from clothing_pipeline.config import USER_AGENT
+from .network import METADATA_MIN_DELAY
 
 
 class RobotsChecker:
@@ -21,7 +22,7 @@ class RobotsChecker:
         return (not text.lstrip().startswith(('<','{','[')) and
                 any(re.match(r'(?i)^(user-agent|allow|disallow|sitemap|host|crawl-delay|request-rate)\s*:', line) for line in active))
 
-    async def can_fetch(self, url):
+    async def can_fetch(self, url, limiter_key=None):
         import asyncio
         parsed = urlsplit(url)
         origin = f'{parsed.scheme}://{parsed.netloc}'
@@ -50,7 +51,11 @@ class RobotsChecker:
             if parser is None: return False
             delay = parser.crawl_delay(self.user_agent)
             if delay is not None:
-                self.transport.limiter(url).min_delay = max(1.0, float(delay))
+                # Honour a declared crawl delay on the slot that is actually
+                # pacing the request, including a per-retailer image slot.
+                paced = (self.transport.limiter(url, limiter_key)
+                         if limiter_key is not None else self.transport.limiter(url))
+                paced.min_delay = max(METADATA_MIN_DELAY, float(delay))
             return parser.can_fetch(url, self.user_agent)
 
     def reason(self, url):

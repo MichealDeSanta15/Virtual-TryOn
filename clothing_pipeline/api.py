@@ -6,7 +6,7 @@ from pathlib import Path
 from clothing_pipeline.config import DB_PATH, IMAGE_DIR
 from clothing_pipeline.database.operations import ProductDB
 from clothing_pipeline.search.engine import SearchEngine
-from clothing_pipeline.validation import verify_local_image, tryon_category
+from clothing_pipeline.validation import verify_local_image_cached, tryon_category
 from clothing_pipeline.scraper.sources import ALL_SOURCES, source_options, source_label
 from clothing_pipeline import fx
 from clothing_pipeline.attributes import quality_label
@@ -57,7 +57,8 @@ class ClothingPipeline:
             if not p.image_path or (p.metadata or {}).get('is_placeholder') or p.source == 'fallback':
                 continue
             try:
-                verify_local_image(p.image_path, self.image_dir)
+                if not verify_local_image_cached(p.image_path, self.image_dir):
+                    continue
             except (OSError, ValueError):
                 continue
             d = p.to_dict()
@@ -122,6 +123,30 @@ class ClothingPipeline:
                     orchestrator = ScraperOrchestrator(
                         self.db, chosen or None, self.image_dir, filters=filters)
                     query = ' '.join(x for x in (brand, event, category, color) if x)
+                    partial_rows = []
+                    partial_status = []
+
+                    def publish(status, store_products):
+                        # Each store is committed before this runs, so the rows
+                        # already carry ids the UI can use to fetch thumbnails
+                        # while the remaining stores are still being read.
+                        partial_status.append(status)
+                        matching = [p for p in store_products
+                                    if self.engine.matches(p, **filters)]
+                        partial_rows.extend(self._usable(matching, display_currency))
+                        ordered = self._sort(list(partial_rows), sort)
+                        shown = ordered[offset:offset + limit]
+                        for product in shown:
+                            product['freshness'] = 'fetched_this_search'
+                        notify({'stage': 'live_partial', 'partial': {
+                            'products': shown, 'total': len(ordered),
+                            'sources': list(partial_status),
+                            'stores_total': len(orchestrator.sources),
+                            'used_live': True,
+                            'mode': 'live', 'query': event,
+                            'message': f'{len(ordered)} matching products so far.'}})
+
+                    orchestrator.on_store = publish
                     fresh = run_async(orchestrator.scrape_all(query))
                     statuses = orchestrator.last_status
                     matching = [p for p in fresh if self.engine.matches(p, **filters)]
@@ -136,7 +161,7 @@ class ClothingPipeline:
                 live_ids: list[int] = []
                 products = self.engine.search(
                     event=event, budget=budget, brand=brand, category=category,
-                    color=color, source=filters['source'], limit=min(4000, (offset + limit) * 20),
+                    color=color, source=filters['source'], limit=min(4000, (offset + limit) * 8),
                     sort=sort, use_cache=False,
                     **{k: filters[k] for k in STRUCTURED_FILTERS + NUMERIC_FILTERS + BOOL_FILTERS})
                 if len(chosen) > 1:

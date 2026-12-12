@@ -16,12 +16,15 @@ from clothing_pipeline.validation import infer_category, tryon_category
 from clothing_pipeline import attributes as attrs
 from clothing_pipeline.fx import supported, to_inr
 from .network import allowed_url
-from .sources import FEED_STORES
+from .sources import FEED_STORES, source_label
 
 PAGE_SIZE = 100
 MAX_PAGES = 6
 MAX_IMAGES = 40
 MAX_IMAGE_ATTEMPTS = 60
+# In-flight image transfers per store. Politeness is enforced by the transport's
+# per-retailer pacing; this only overlaps network latency.
+IMAGE_CONCURRENCY = 6
 
 
 def now_utc():
@@ -160,9 +163,13 @@ class PublicFeedScraper:
         self.source_name = source
         self.transport = transport
         self.filters = filters or {}
-        self.status = {'source':source, 'status':'starting', 'message':'', 'found':0, 'usable':0,
+        self.status = {'source':source, 'name':source_label(source), 'status':'starting',
+                       'message':'', 'found':0, 'usable':0,
                        'scanned':0, 'pages':0, 'checked_at':None, 'coverage':'bounded public feed, not entire inventory'}
         self.products = []
+        # Images for every Shopify store resolve to one CDN. Group this store's
+        # downloads under its own slot so stores do not share a single queue.
+        self.image_limiter_key = 'images:' + source
 
     async def scrape(self, query):
         _, root = FEED_STORES[self.source_name]
@@ -232,19 +239,27 @@ class PublicFeedScraper:
                     discovery_error = str(exc)[:250]
                     break
             self.status['found'] = len(candidates)
-            attempts = 0
-            for product in sorted(candidates.values(), key=lambda p:(p.price, p.title)):
-                if len(self.products) >= max_images or attempts >= MAX_IMAGE_ATTEMPTS:
-                    break
-                attempts += 1
-                try:
-                    product.image_path = await self.transport.download_image(product.image_url)
-                    product.metadata['image_validated'] = True
-                    self.products.append(product)
-                    self.status['usable'] = len(self.products)
-                except Exception as exc:
-                    failures += 1
-                    self.status['last_image_error'] = str(exc)[:250]
+            # Image transfers dominate a store's wall time, and one at a time
+            # spent most of it waiting on the network. The transport already
+            # spaces requests per retailer, so a small in-flight window overlaps
+            # latency without raising the request rate.
+            queue = sorted(candidates.values(), key=lambda p:(p.price, p.title))[:max_images]
+            gate = asyncio.Semaphore(max(1, IMAGE_CONCURRENCY))
+
+            async def fetch_one(product):
+                nonlocal failures
+                async with gate:
+                    try:
+                        product.image_path = await self.transport.download_image(
+                            product.image_url, limiter_key=self.image_limiter_key)
+                        product.metadata['image_validated'] = True
+                        self.products.append(product)
+                        self.status['usable'] = len(self.products)
+                    except Exception as exc:
+                        failures += 1
+                        self.status['last_image_error'] = str(exc)[:250]
+
+            await asyncio.gather(*(fetch_one(product) for product in queue))
             # Score photos for try-on suitability. Advisory only: a low score
             # reorders results, it never deletes an otherwise valid product.
             from PIL import Image
