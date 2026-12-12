@@ -1,0 +1,37 @@
+/** @type {import('tailwindcss').Config} */
+export default {
+  content: ['./index.html', './src/**/*.{ts,tsx}'],
+  theme: {
+    extend: {
+      colors: {
+        ink: '#0b0c0a',
+        carbon: '#121410',
+        panel: '#181b15',
+        line: '#2a2f26',
+        bone: '#f4f2e9',
+        muted: '#9aa392',
+        lime: '#d2f39b',
+        acid: '#c9f24d',
+      },
+      fontFamily: {
+        display: ['"Instrument Serif"', 'Georgia', 'serif'],
+        sans: ['Inter', 'system-ui', 'Segoe UI', 'sans-serif'],
+        mono: ['"JetBrains Mono"', 'ui-monospace', 'monospace'],
+      },
+      keyframes: {
+        shimmer: { '0%': { backgroundPosition: '-200% 0' }, '100%': { backgroundPosition: '200% 0' } },
+        float: { '0%,100%': { transform: 'translateY(0)' }, '50%': { transform: 'translateY(-8px)' } },
+        pulseRing: {
+          '0%': { transform: 'scale(.85)', opacity: '.7' },
+          '100%': { transform: 'scale(1.6)', opacity: '0' },
+        },
+      },
+      animation: {
+        shimmer: 'shimmer 2.4s linear infinite',
+        float: 'float 6s ease-in-out infinite',
+        pulseRing: 'pulseRing 1.8s ease-out infinite',
+      },
+    },
+  },
+  plugins: [],
+};

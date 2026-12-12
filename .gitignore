@@ -2,7 +2,7 @@
 __pycache__/
 .pytest_cache/
 *.egg-info/
-models/
+/models/
 data/
 *.pem
 *.key
@@ -10,6 +10,18 @@ data/
 # This is source code, not a generated cache directory (important in friend's repo).
 !clothing_pipeline/cache/
 !clothing_pipeline/cache/*.py
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# The pose model and MediaPipe runtime are vendored on purpose: the AR mirror
+# must work with no third-party CDN. `models/` above is anchored to the repo
+# root so it keeps ignoring downloaded diffusion weights, and this re-includes
+# the small browser-side model that ships with the app.
+!/edgeai/web/models/
+!/edgeai/web/models/**
 
 # Publishing safeguards
 .env

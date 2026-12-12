@@ -1,159 +1,100 @@
-# Free live clothing search — update guide
+# Free live clothing catalog
 
-**15 October 2026 · Windows / RTX 5060 8 GB project**
+**18 verified storefronts · INR + USD · no API keys, no paid proxies, no scraping credits.**
 
-This implements the accepted **free, live-first, best-effort** approach. It is not a
-universal CAPTCHA/security bypass or an access guarantee. No API key, paid proxy,
-ScrapingBee credits or account are needed for the default sources.
+This catalog is built on one rule: a store appears here only if its own public
+`/products.json` feed returned real products and its own storefront declared a
+currency we can convert. Nothing is invented, and a failing store is reported
+instead of being silently replaced with saved rows.
 
-## Install over your working project
-
-1. Stop the service with Ctrl+C. Back up any local code changes.
-2. Extract **edgeai-live-catalog-update.zip** into the folder containing `main.py`,
-   replacing source files. This is a cumulative catalog patch: it includes the earlier
-   catalog integration. Preserve `.venv`, models, and `data`.
-3. In PowerShell, from that folder:
+Verify the registry at any time. This is the tool that keeps the list honest:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\setup_catalog.ps1
-$env:EDGEAI_MEMORY="staged"
-.\.venv\Scripts\python.exe main.py
+.\.venv\Scripts\python.exe scripts\verify_sources.py          # report
+.\.venv\Scripts\python.exe scripts\verify_sources.py --update # refresh verified_at
 ```
 
-4. Open the printed local studio URL (normally http://127.0.0.1:8000). Press Ctrl+F5
-   and pair with the terminal token.
+Last full run: **18/20 usable** (two ZAR stores were dropped after their feeds
+stopped serving products — see *Removed stores* below).
 
-The installer adds catalog dependencies and refreshes editable package discovery;
-it does not reinstall torch, CUDA, diffusers or model weights. The four default
-stores do not need Playwright/Chromium. To use the older browser adapters, install
-Chromium separately or run the installer with `-LegacyBrowsers`.
+## Registered stores
 
-The alternative **edgeai-live-integrated-project.zip** contains the full source,
-not installed dependencies, models, private photos or a prefetched retail catalog.
-For a clean installation, follow the main Windows setup guide first, then this guide.
+| Currency | Stores |
+| --- | --- |
+| INR | `nonasties` `femella` `nobero` `summerhouse` `snitch` `wrogn` `urbanmonkey` `houseofrare` `suta` `mulmul` `aachho` `saltattire` `tistabene` `andamen` `redwolf` `jaywalking` |
+| USD | `everlane` `allbirds` |
 
-## Use it
+`redwolf` exposes only a small polo range in its public feed; the scraper reports
+that honestly rather than padding results.
 
-1. Leave **Live search · fetch fresh products every time** checked.
-2. Start with `dress`, `shirt`, `t-shirt`, or `trousers` and an INR budget.
-3. Use **All free live stores** or pick one store. Optional brand/category/colour
-   filters remain strict; an empty result never relaxes your budget.
-4. Read the per-store status and fetched timestamps. Inspect the actual product photo.
-5. **Select garment** → automatic clothing-only extraction → inspect/correct the
-   reference and confirm review → capture/upload person → create/review person mask → Generate.
-   See [the garment/dress update](GARMENT_AND_DRESS_FIX.md).
+The registry lives in `clothing_pipeline/scraper/sources.py` as a declarative
+`Store` dataclass list. Adding a store is one entry; the network allowlist, the
+filter vocabulary and the UI source picker all derive from it, so they cannot
+drift out of sync.
 
-The selected real image becomes the same local garment asset consumed by CatVTON.
-Existing camera, mask, staged-memory and dress controls remain intact. Local GPU
-try-on generation uses no scraping-service credits. Selection itself reuses the
-just-downloaded photo; it is not a new retailer stock check.
+## How a search actually runs
 
-Uncheck Live search to deliberately browse saved observations. That mode is visibly
-labelled **SAVED CATALOG · NOT LIVE**. Selecting Imported local catalog also switches
-off network fetching. Saved mode is an optional convenience, not a live fallback.
+1. **Discovery** — for each selected store, fetch the storefront, read the
+   declared currency, then page `/products.json` (bounded at 6 pages / 600
+   records per store).
+2. **Parsing** — keep only single, supported garments; resolve colour, pattern,
+   fabric, sleeve, neckline, fit and gender from the title, product type and tags.
+3. **Normalising** — convert the price to INR with a static reference rate, mark
+   it approximate, and compute the discount from `compare_at_price` when the
+   retailer supplies one.
+4. **Photo fetch** — download the actual product image through the allowlisted
+   transport and reject anything that does not decode.
+5. **Scoring** — score each photo for try-on suitability (background clutter,
+   garment coverage, edge cropping, contrast) and label it.
 
-## What changed
+Step 5 is advisory. A low score reorders results; it never deletes a valid
+product, because the shopper may still want to see it.
 
-- Fresh HTTP requests on **every** live search, even for the same query with a warm DB.
-- Default sources: **No Nasties, Femmella, Nobero, The Summer House**.
-- Fetch publicly accessible storefront feeds, verify the storefront reports INR,
-  apply filters locally, then download and validate matching real garment photos.
-- Use observed available variants, decimal prices, variant colours and associated
-  images. Reject ambiguous multi-colour photos, unavailable-only products, obvious
-  multi-piece sets, child-labelled products and unsupported categories.
-- Independently query all selected stores: one failure does not discard another
-  store's results. Report HTTP errors, page limits, empty matches and image failures.
-- Live results come only from that invocation's completed downloads. No DB-wide
-  lookup after a failed fetch; no fake products, saved-result substitution or mock AI.
-- Current per-store observation timestamps and explicit saved/live labels.
-- Robots checks, approved hosts, public-IP-pinned sockets, TLS checks, redirect and
-  byte limits, pacing and process-wide HTTP 429 Retry-After cooldowns. No auto-retry
-  storm, CAPTCHA solver, proxy rotation or stealth browser.
+## Filters
 
-## Real verification, not just fixture tests
+Structured filters (`color_family`, `pattern`, `fabric`, `sleeve`, `neckline`,
+`fit`, `gender`, `category`, `brand`, `source`), numeric filters
+(`min_quality`, `min_discount`), boolean `available_only`, seven sort orders and
+INR budgets (`3000`, `under 3,000`, `1500-5000`, `above 10000`).
 
-Observed from this Linux workspace on 15 October 2026 IST. These are completed
-**live network requests plus decoded product photographs**, not imported products.
-For these CLI probes `limit=3` capped downloads at 3 per store and displayed the
-cheapest 3 overall. The source counts below include successfully downloaded photos
-from all stores, even those not among the 3 displayed cards.
+Facets are computed over the saved catalog so the filter UI narrows with the
+search instead of offering dead ends.
 
-| Source | Dress ≤ ₹20,000 | Shirt ≤ ₹5,000 | Trousers ≤ ₹10,000 |
-|---|---:|---:|---:|
-| No Nasties | 3 | 3 | 3 |
-| Femmella | 3 | 3 | 3 |
-| Nobero | 0 matching within scan | 3 | 3 |
-| The Summer House | 3 | 3 | 3 |
+## Multi-currency
 
-Elapsed times in this one sequence: **12.40 s**, **15.27 s**, **15.22 s**. They are not
-Windows measurements or performance guarantees. A normal UI search can download
-more photos and take longer.
+`clothing_pipeline/fx.py` holds a static INR-base reference table. Every product
+keeps its original `price` + `currency`; `price_inr` is the normalised value used
+for budgets and sorting, and `price_display` is a clearly-labelled approximate
+conversion for the UI. Budgets are always entered in INR.
 
-A real Chromium studio test separately returned **8 Femmella dress cards**, loaded
-all authenticated thumbnails, selected a dress into an actual garment asset, and
-activated the existing dress controls. Repeating the same query fetched again and
-advanced the observation timestamp; explicit saved mode remained distinct. Mobile
-layout and JavaScript-error checks passed. No new GPU inference was performed.
+A currency with no known rate is **rejected at fetch time** rather than assumed
+to be INR — a wrong price is worse than a skipped product.
 
-Machine-readable evidence: `docs/catalog/live-source-verification.json`.
-Automated regressions: **118 passing tests** including earlier camera/AI tests and
-new feed/variant/freshness/rate-limit/DNS/isolation tests. Network evidence is separate
-from deterministic tests. Target Windows installation still requires your local run.
+## Honesty contract
 
-## Limits and honest failure behaviour
+- Live means *fetched during this search*, not "in stock".
+- A failed store appears in the per-source status with its real error.
+- A budget or filter never silently relaxes. No match returns no match.
+- Saved catalog rows are never substituted for a failed live fetch.
+- A store can disappear because its public feed changed. That is reported, not
+  papered over.
 
-- These stores can later block requests, change data formats or become unavailable.
-  **Free and live does not mean guaranteed.** Even a successful feed can be served
-  by a retailer/CDN cache; "live" means fetched during this search, not a promise
-  about the retailer's backend freshness or checkout stock.
-- Up to **3 pages × 100 records per store**, stopping earlier when enough candidates
-  match; **8 photos per store**, 12 image attempts. The UI displays up to 24 results
-  overall. This is a bounded discovery tool, not a complete store inventory index.
-- Prices are the lowest observed available variant price matching the selected
-  colour, not a promise that every size costs that amount. Verify size, colour,
-  final checkout price, tax/shipping and availability at the product link.
-- Occasion matching is a category heuristic, not a store endorsement or a styling
-  model. Try a simple garment query if a narrow query returns nothing.
-- Catalog image storage is capped at 512 MB. Stop the service and back up/remove
-  `data/catalog/` to reset it if full; this does not remove your model weights.
-- A source can time out after about 100 seconds. Completed fresh feed photos can be
-  retained with a partial/timeout status; saved old products are never substituted.
-- Model-worn images can have poor framing/occlusion for try-on. Decode validation
-  does not prove garment suitability, exact colour/size, or image-use permission.
-- Robots permission is not a license or a guarantee of compliance with store terms.
-  Check terms/image rights for your intended use; no retail photos are bundled here.
-- Legacy Amazon/Myntra/Ajio remain optional and may block. They are not default
-  sources and are not advertised as working. No paid scraping provider was added.
+## Removed stores
 
-An early aiohttp probe received 429s although ordinary requests probes succeeded;
-the release uses a standard requests/urllib3 transport with public-IP-pinned sockets
-and the identifying research user agent. It does not escalate to another transport
-or retry around a block within a search. Final live verification used the release
-transport. Earlier discovery also exposed a too-large feed page and an incorrectly
-classified maxi skirt; page sizing and category inference were corrected and tested.
+| Store | Reason |
+| --- | --- |
+| `woolworths-za` | `/products.json` returns HTML, not products |
+| `zando` | Redirects to a different domain; no longer a Shopify storefront |
 
-## CLI / API
+They are kept in this list, not the registry, so the decision is auditable.
+
+## Dependencies
+
+`requirements-catalog.txt` adds `aiohttp`, `protego` and `requests`. Playwright
+is **only** needed for the legacy browser adapters (`myntra`, `ajio`, `amazon`);
+the feed stores above never touch it. Browser adapters are imported lazily, so a
+feed-only install cannot fail because Chromium is missing.
 
 ```powershell
-# Live is now the default, no key required:
-.\.venv\Scripts\python.exe scripts\search_catalog.py "shirt" --budget 5000
-.\.venv\Scripts\python.exe scripts\search_catalog.py "dress" --source femella --budget 5000
-# Explicit saved-only mode:
-.\.venv\Scripts\python.exe scripts\search_catalog.py "dress" --saved
+.\.venv\Scripts\python.exe -m pip install -r requirements-catalog.txt
 ```
-
-The API slug `femella` is retained; its current canonical store is
-`https://www.femmella.com`. Other new slugs: `nonasties`, `nobero`, `summerhouse`.
-Source omitted = all four free stores, not the three legacy sites.
-
-`POST /api/catalog/search` accepts `event`, `budget`, optional filters/source/limit,
-and `live` (default **true**). `live:false` means saved-only. `refresh` remains accepted
-for older callers but no longer changes live behaviour: live always fetches.
-
-The Python `scrape_if_empty` name is retained for compatibility. **True now means
-always fetch live**, false means saved-only. `source='local'` is always saved-only.
-Reports use `mode='live'` or `mode='local_cache'`; products include `observed_at`,
-`freshness`, `available_at_fetch`, and `price_note`. The previous `live_and_cache`
-mode is no longer emitted. Read source status even when products were returned.
-
-See [CATALOG_INTEGRATION.md](CATALOG_INTEGRATION.md) for full API and storage details.

@@ -13,13 +13,15 @@ from urllib.parse import urlencode, urlsplit, urlunsplit, parse_qsl
 from clothing_pipeline.database.models import Product
 from clothing_pipeline.search.engine import SearchEngine
 from clothing_pipeline.validation import infer_category, tryon_category
+from clothing_pipeline import attributes as attrs
+from clothing_pipeline.fx import supported, to_inr
 from .network import allowed_url
 from .sources import FEED_STORES
 
 PAGE_SIZE = 100
-MAX_PAGES = 3
-MAX_IMAGES = 8
-MAX_IMAGE_ATTEMPTS = 12
+MAX_PAGES = 6
+MAX_IMAGES = 40
+MAX_IMAGE_ATTEMPTS = 60
 
 
 def now_utc():
@@ -38,12 +40,18 @@ def feed_price(value):
 
 
 def storefront_currency(html):
+    """Read the storefront's declared currency.
+
+    Any currency with a known FX rate is accepted. An unknown currency is
+    rejected rather than silently treated as INR, because a wrong price is worse
+    than no price.
+    """
     match = re.search(r'Shopify\.currency\s*=\s*(\{[^;\n]+\})\s*;', html)
     if not match:
-        raise ValueError('Storefront currency could not be verified; prices not assumed to be INR')
+        raise ValueError('Storefront currency could not be verified; prices not assumed')
     currency = json.loads(match[1]).get('active')
-    if currency != 'INR':
-        raise ValueError(f'Storefront currency is {currency!r}, not INR; no currency conversion guessed')
+    if not supported(currency):
+        raise ValueError(f'Storefront currency {currency!r} has no known exchange rate; skipped')
     return currency
 
 
@@ -61,8 +69,8 @@ def image_url(src):
     return urlunsplit((p.scheme, p.netloc, p.path, urlencode(params), ''))
 
 
-def parse_product(raw, source, currency, observed_at, color=None):
-    if not isinstance(raw, dict) or currency != 'INR':
+def parse_product(raw, source, currency, observed_at, color=None, color_family=None):
+    if not isinstance(raw, dict) or not supported(currency):
         return None
     name, root = FEED_STORES[source]
     title = ' '.join(str(raw.get('title') or '').split())[:300]
@@ -70,6 +78,7 @@ def parse_product(raw, source, currency, observed_at, color=None):
     if not title or not isinstance(handle, str) or not re.fullmatch(r'[a-zA-Z0-9_-]+', handle):
         return None
     kind = str(raw.get('product_type') or '')
+    tags = ' '.join(str(t) for t in (raw.get('tags') or []))[:600]
     if re.search(r'\b(?:sets?|bundles?|looks?|co[ -]?ords?|kids?|children)\b', title+' '+kind, re.I):
         return None
     category = infer_category(title, kind)
@@ -94,13 +103,18 @@ def parse_product(raw, source, currency, observed_at, color=None):
         if price is None:
             continue
         variant_color = str(v.get(color_key) or '') if color_key else ''
+        # Colour filtering accepts either a raw word (backwards compatible) or a
+        # colour family resolved from the query, which is what the UI sends.
         if color and not re.search(r'\b'+re.escape(color)+r'\b', variant_color or title, re.I):
+            continue
+        if color_family and attrs.color_family(variant_color or title) != color_family:
             continue
         variants.append((price, v))
     if not variants:
         return None
     price, variant = min(variants, key=lambda item: item[0])
     selected_color = str(variant.get(color_key) or '') if color_key else ''
+    compare_at = feed_price(variant.get('compare_at_price'))
     images = [im for im in (raw.get('images') or []) if isinstance(im, dict)]
     featured = variant.get('featured_image')
     if not isinstance(featured, dict):
@@ -116,15 +130,28 @@ def parse_product(raw, source, currency, observed_at, color=None):
         return None
     sizes = sorted({str(v.get(size_key)) for _, v in variants if size_key and v.get(size_key)
                     and (not color_key or str(v.get(color_key) or '') == selected_color)})
+    derived = attrs.attributes(title, kind, tags, selected_color)
+    discount = attrs.discount_percent(compare_at, price)
     # Stable product URL avoids producing a different database ID as the cheapest
     # available size changes. The exact observed variant is recorded in metadata.
     return Product(source=source, source_url=root+'/products/'+handle, title=title,
                    brand=str(raw.get('vendor') or name)[:100], price=price, currency=currency,
                    category=category, color=selected_color or None, sizes=sizes,
+                   price_inr=to_inr(price, currency), compare_at=compare_at,
+                   discount_pct=discount, available=True,
+                   color_family=derived['color_family'], pattern=derived['pattern'],
+                   fabric=derived['fabric'], sleeve=derived['sleeve'],
+                   neckline=derived['neckline'], fit=derived['fit'],
+                   gender=derived['gender'],
                    image_url=photo, metadata={'origin':'public_storefront_feed', 'is_placeholder':False,
                        'observed_at':observed_at, 'available_at_fetch':True,
                        'variant_id':variant.get('id'), 'variant_title':variant.get('title'),
-                       'price_note':'Lowest observed available variant price matching the selected colour; verify size and final price at retailer.',
+                       'tags':tags[:300] if tags else None,
+                       'price_note':('Lowest observed available variant price matching the selected colour; '
+                                     'verify size and final price at retailer.'
+                                     if currency == 'INR' else
+                                     f'Price shown in {currency}; converted to INR at a static reference rate. '
+                                     'Verify the final price and currency at the retailer.'),
                        'retailer_updated_at':raw.get('updated_at')})
 
 
@@ -143,18 +170,39 @@ class PublicFeedScraper:
         filters.setdefault('event', query)
         max_images = min(MAX_IMAGES, filters.get('limit', MAX_IMAGES))
         requested_color = filters.get('color')
-        if not requested_color:
+        requested_family = filters.get('color_family')
+        if not requested_color and not requested_family:
+            # Only auto-pick a colour when the query names exactly one.
             colors = {'red','blue','green','black','white','pink','yellow','navy','beige','brown','grey','gray','maroon','orange','purple'}
             query_colors = set(re.findall(r'[a-z]+', filters['event'].casefold())) & colors
-            if len(query_colors) == 1: requested_color = next(iter(query_colors))
+            if len(query_colors) == 1:
+                requested_color = next(iter(query_colors))
+        search_filters = {k: v for k, v in filters.items()
+                          if k in ('event', 'budget', 'brand', 'category', 'color',
+                                   'color_family', 'pattern', 'fabric', 'sleeve',
+                                   'neckline', 'fit', 'gender', 'min_quality',
+                                   'min_discount', 'available_only')}
         candidates = {}
         failures = 0
         discovery_error = None
         try:
-            status, home, _ = await self.transport.get(root+'/', max_bytes=4*1024*1024)
+            status, home, _ = await self.transport.get(root+'/', max_bytes=8*1024*1024)
             if status != 200:
                 raise ValueError(f'Storefront HTTP {status}; no bypass attempted')
-            currency = storefront_currency(home.decode('utf-8', 'replace'))
+            try:
+                currency = storefront_currency(home.decode('utf-8', 'replace'))
+            except ValueError:
+                # Some storefronts ship several megabytes of theme markup. The public
+                # cart endpoint states the same active currency in a few hundred
+                # bytes, so fall back to it rather than skipping an otherwise usable
+                # store. It is still read from the retailer, never guessed.
+                status, cart, _ = await self.transport.get(root+'/cart.js', max_bytes=64*1024)
+                if status != 200:
+                    raise ValueError('Storefront currency could not be verified; prices not assumed')
+                declared = json.loads(cart or b'{}').get('currency')
+                if not supported(declared):
+                    raise ValueError(f'Storefront currency {declared!r} has no known exchange rate; skipped')
+                currency = declared
             for page in range(1, MAX_PAGES+1):
                 try:
                     url = root+f'/products.json?limit={PAGE_SIZE}'+(f'&page={page}' if page > 1 else '')
@@ -166,12 +214,13 @@ class PublicFeedScraper:
                     if not isinstance(rows, list):
                         raise ValueError('Expected public product feed; challenge or changed response rejected')
                     stamp = now_utc()
-                    self.status.update(checked_at=stamp, pages=page)
+                    self.status.update(checked_at=stamp, pages=page, currency=currency)
                     for raw in rows[:PAGE_SIZE]:
                         self.status['scanned'] += 1
                         try:
-                            product = parse_product(raw, self.source_name, currency, stamp, requested_color)
-                            if product and SearchEngine.matches(product, **filters):
+                            product = parse_product(raw, self.source_name, currency, stamp,
+                                                    requested_color, requested_family)
+                            if product and SearchEngine.matches(product, **search_filters):
                                 candidates[product.source_url] = product
                         except (TypeError, ValueError, KeyError, AttributeError):
                             continue  # malformed records do not discard the whole store
@@ -196,6 +245,21 @@ class PublicFeedScraper:
                 except Exception as exc:
                     failures += 1
                     self.status['last_image_error'] = str(exc)[:250]
+            # Score photos for try-on suitability. Advisory only: a low score
+            # reorders results, it never deletes an otherwise valid product.
+            from PIL import Image
+            from clothing_pipeline.attributes import tryon_quality, quality_label
+            for product in self.products:
+                try:
+                    with Image.open(product.image_path) as im:
+                        im.load()
+                        product.image_width, product.image_height = im.size
+                        score = tryon_quality(im, product.category)
+                    product.tryon_quality = score
+                    product.quality_label = quality_label(score)
+                except Exception:
+                    product.tryon_quality = None
+                    product.quality_label = None
             self.status.update(status='partial' if discovery_error else ('ok' if self.products else 'empty'),
                 message=f"Fetched {self.status['scanned']} records across {self.status['pages']} page(s); "
                         f"{len(candidates)} match filters; {len(self.products)} usable photos; {failures} image failures. "

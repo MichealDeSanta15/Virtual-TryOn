@@ -27,22 +27,26 @@ class RobotsChecker:
         origin = f'{parsed.scheme}://{parsed.netloc}'
         lock = self.locks.setdefault(origin, asyncio.Lock())
         async with lock:
-            if origin not in self.parsers:
+            key = f'{parsed.scheme}://{parsed.netloc}'
+            if key not in self.parsers:
                 try:
-                    status, data, _ = await self.transport.get(origin+'/robots.txt', max_bytes=512*1024, respect_robots=False)
+                    status, data, final = await self.transport.get(
+                        origin+'/robots.txt', max_bytes=512*1024, respect_robots=False)
+                    # A robots.txt that redirects (commonly www -> apex) has already
+                    # been followed by the transport; `final` is the canonical URL.
                     if status in (404,410):
-                        self.parsers[origin] = Protego.parse('User-agent: *\nAllow: /')
-                        self.reasons[origin] = 'No robots file (404/410); check site terms separately'
+                        self.parsers[key] = Protego.parse('User-agent: *\nAllow: /')
+                        self.reasons[key] = 'No robots file (404/410); check site terms separately'
                     elif status == 200 and self._looks_like_robots(data):
-                        self.parsers[origin] = Protego.parse(data.decode('utf-8','replace'))
-                        self.reasons[origin] = 'Loaded robots policy'
+                        self.parsers[key] = Protego.parse(data.decode('utf-8','replace'))
+                        self.reasons[key] = 'Loaded robots policy'
                     else:
-                        self.parsers[origin] = None
-                        self.reasons[origin] = f'Robots unavailable/blocked (HTTP {status}); not scraping'
+                        self.parsers[key] = None
+                        self.reasons[key] = f'Robots unavailable/blocked (HTTP {status}); not scraping'
                 except Exception as exc:
-                    self.parsers[origin] = None
-                    self.reasons[origin] = f'Robots fetch failed; not scraping: {type(exc).__name__}'
-            parser = self.parsers[origin]
+                    self.parsers[key] = None
+                    self.reasons[key] = f'Robots fetch failed; not scraping: {type(exc).__name__}'
+            parser = self.parsers[key]
             if parser is None: return False
             delay = parser.crawl_delay(self.user_agent)
             if delay is not None:

@@ -24,15 +24,46 @@ WEB = Path(__file__).parent / "web"
 
 
 class CatalogRequest(BaseModel):
-    event: str = Field(min_length=1,max_length=160)
-    budget: str = Field(default="5000",max_length=60)
-    brand: str | None = Field(default=None,max_length=80)
-    category: str | None = Field(default=None,max_length=40)
-    color: str | None = Field(default=None,max_length=40)
-    source: Literal["nonasties","femella","nobero","summerhouse","myntra","ajio","amazon","local"] | None = None
+    event: str = Field(default="", max_length=160)
+    budget: str = Field(default="", max_length=60)
+    brand: str | None = Field(default=None, max_length=80)
+    category: str | None = Field(default=None, max_length=40)
+    color: str | None = Field(default=None, max_length=40)
+    color_family: str | None = Field(default=None, max_length=40)
+    pattern: str | None = Field(default=None, max_length=40)
+    fabric: str | None = Field(default=None, max_length=40)
+    sleeve: str | None = Field(default=None, max_length=40)
+    neckline: str | None = Field(default=None, max_length=40)
+    fit: str | None = Field(default=None, max_length=40)
+    gender: str | None = Field(default=None, max_length=20)
+    min_quality: float | None = Field(default=None, ge=0, le=1)
+    min_discount: float | None = Field(default=None, ge=0, le=100)
+    available_only: bool = False
+    sort: Literal["relevance", "price_asc", "price_desc", "newest",
+                  "discount", "quality", "brand"] = "relevance"
+    offset: int = Field(default=0, ge=0, le=10000)
+    display_currency: str = Field(default="INR", max_length=8)
+    source: str | None = Field(default=None, max_length=40)
+    sources: list[str] | None = None
     live: bool = True
     refresh: bool = False
-    limit: int = Field(default=24,ge=1,le=50)
+    limit: int = Field(default=24, ge=1, le=50)
+
+
+class LookRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    person_path: str | None = None
+    result_path: str | None = None
+    garment_path: str | None = None
+    product_id: int | None = None
+    category: str | None = None
+    preset: str | None = None
+    seed: int | None = None
+    metrics: dict | None = None
+
+
+class FavouriteRequest(BaseModel):
+    note: str | None = Field(default=None, max_length=500)
 
 
 class GarmentPrepareRequest(BaseModel):
@@ -149,7 +180,10 @@ def create_app(settings=None, token=None, engine=None):
         if length and (not length.isdigit() or int(length) > (settings.max_upload_mb + 1)*1024**2):
             return JSONResponse({"detail": "Request too large"}, status_code=413)
         response = await call_next(request)
-        response.headers["Cache-Control"] = "no-store"
+        # API and generated media must never be cached. Static bundles and the
+        # pose model set their own long-lived cache header and keep it.
+        if "Cache-Control" not in response.headers:
+            response.headers["Cache-Control"] = "no-store"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Content-Type-Options"] = "nosniff"
         # No CORS: use the same-origin UI, or a trusted native client with a bearer token.
@@ -163,23 +197,104 @@ def create_app(settings=None, token=None, engine=None):
     async def missing(request, exc):
         return JSONResponse({"detail": str(exc)}, status_code=404)
 
+    # ── Static assets ────────────────────────────────────────────────────
+    # A built Vite bundle (edgeai/web/dist) is served when present. The legacy
+    # single-page studio remains available as a fallback so an install without a
+    # frontend build still works, instead of returning 404 for every asset.
+    DIST = WEB / "dist"
+    LEGACY = {"app.js", "garment.js", "style.css", "index.html", "phone.html"}
+
+    def _dist_file(relative: str):
+        """Resolve inside dist only. Blocks traversal and symlink escapes."""
+        candidate = (DIST / relative).resolve()
+        try:
+            candidate.relative_to(DIST.resolve())
+        except ValueError:
+            return None
+        return candidate if candidate.is_file() else None
+
     @app.get("/")
     async def index():
-        return FileResponse(WEB / "index.html")
+        built = _dist_file("index.html")
+        return FileResponse(built if built else WEB / "index.html")
 
     @app.get("/phone")
     async def phone():
-        return FileResponse(WEB / "phone.html")
+        built = _dist_file("phone.html")
+        return FileResponse(built if built else WEB / "phone.html")
 
     @app.get("/static/{name}")
     async def static(name: str):
-        if name not in ("app.js", "garment.js", "style.css"):
+        built = _dist_file(name)
+        if built:
+            return FileResponse(built)
+        if name in LEGACY:
+            return FileResponse(WEB / name)
+        raise HTTPException(404)
+
+    @app.get("/assets/{path:path}")
+    async def assets(path: str):
+        # Vite emits hashed files under /assets/.
+        built = _dist_file(Path("assets") / path)
+        if not built:
             raise HTTPException(404)
-        return FileResponse(WEB / name)
+        media = "application/javascript" if built.suffix == ".js" else (
+            "text/css" if built.suffix == ".css" else None)
+        return FileResponse(built, media_type=media,
+                            headers={"Cache-Control": "public, max-age=31536000, immutable"}
+                            if "-" in built.stem else None)
+
+    @app.get("/fonts/{path:path}")
+    async def fonts(path: str):
+        # Self-hosted UI fonts, emitted by Vite from frontend/public/fonts.
+        built = _dist_file(Path("fonts") / path)
+        if not built:
+            raise HTTPException(404)
+        media = {".woff2": "font/woff2", ".css": "text/css"}.get(built.suffix)
+        # The woff2 files are content-hashed and can be cached forever.
+        # fonts.css has a stable name and must be revalidated, or a font change
+        # would never reach a returning visitor.
+        caching = ("public, max-age=31536000, immutable" if built.suffix == ".woff2"
+                   else "public, max-age=300")
+        return FileResponse(built, media_type=media,
+                            headers={"Cache-Control": caching})
+
+    @app.get("/models/{name}")
+    async def models(name: str):
+        # Pose landmarker weights are shipped alongside the app so the browser
+        # mirror needs no third-party CDN and works on an offline trusted LAN.
+        if not name.endswith(".task") or "/" in name or "\\" in name:
+            raise HTTPException(404)
+        candidate = (WEB / "models" / name).resolve()
+        try:
+            candidate.relative_to((WEB / "models").resolve())
+        except ValueError:
+            raise HTTPException(404)
+        if not candidate.is_file():
+            raise HTTPException(404, "Pose model not installed")
+        return FileResponse(candidate, media_type="application/octet-stream",
+                            headers={"Cache-Control": "public, max-age=604800"})
+
+    @app.get("/wasm/{name}")
+    async def wasm(name: str):
+        # MediaPipe Tasks Vision runtime. Same reasoning as the model above.
+        if "/" in name or "\\" in name or not name.endswith((".js", ".wasm")):
+            raise HTTPException(404)
+        candidate = (WEB / "wasm" / name).resolve()
+        try:
+            candidate.relative_to((WEB / "wasm").resolve())
+        except ValueError:
+            raise HTTPException(404)
+        if not candidate.is_file():
+            raise HTTPException(404, "MediaPipe runtime not installed")
+        media = "application/wasm" if name.endswith(".wasm") else "application/javascript"
+        return FileResponse(candidate, media_type=media,
+                            headers={"Cache-Control": "public, max-age=604800"})
 
     @app.get("/health")
     async def health():
-        return {"service": "edgeai-tryon", "version": "0.1.0", "mode": "real-model-only"}
+        return {"service": "edgeai-tryon", "version": "0.2.0", "mode": "real-model-only",
+                "frontend": "vite" if (DIST / "index.html").is_file() else "legacy"}
 
     @app.get("/api/status", dependencies=auth)
     async def status():
@@ -188,17 +303,29 @@ def create_app(settings=None, token=None, engine=None):
                 "pipeline_loaded": engine.pipeline is not None,
                 "camera": frames.status(), "offline": settings.offline,
                 "offload": settings.effective_memory_mode != "resident",
-                "memory_mode": settings.effective_memory_mode, "categories": CATEGORIES}
+                "memory_mode": settings.effective_memory_mode, "categories": CATEGORIES,
+                "frontend": "vite" if (DIST / "index.html").is_file() else "legacy",
+                "version": "0.2.0"}
 
     @app.post("/api/catalog/search", dependencies=auth, status_code=202)
     async def catalog_search(req: CatalogRequest):
         from clothing_pipeline.search.engine import SearchEngine
+        from clothing_pipeline.scraper.sources import ALL_SOURCES
         SearchEngine.parse_budget(req.budget)  # Reject invalid filters before starting work.
-        if not req.event.strip(): raise HTTPException(400, "Enter an occasion or garment")
+        if not req.event.strip() and not any((req.category, req.color_family,
+                                              req.fabric, req.pattern, req.brand)):
+            raise HTTPException(400, "Enter an occasion, garment or at least one filter")
+        # Validate the registry here: a 400 beats a 202 whose job then fails.
+        for slug in ([req.source] if req.source else (req.sources or [])):
+            if slug and slug not in ALL_SOURCES:
+                raise HTTPException(400, f"Unknown source: {slug}")
         values = req.model_dump()
         values['scrape_if_empty'] = values.pop('live')
+        # `source` stays for old callers; `sources` is the multi-select path.
+        if values.get('source') and not values.get('sources'):
+            values['sources'] = [values['source']]
         try:
-            return {"id":catalog_worker.submit(**values)}
+            return {"id": catalog_worker.submit(**values)}
         except BusyError as exc:
             raise HTTPException(409, str(exc)) from exc
 
@@ -221,6 +348,75 @@ def create_app(settings=None, token=None, engine=None):
     @app.post("/api/catalog/products/{product_id}/select", dependencies=auth)
     async def select_product(product_id: int):
         return await asyncio.to_thread(catalog.select, product_id)
+
+    @app.get("/api/catalog/meta", dependencies=auth)
+    async def catalog_meta():
+        """Filter vocabulary, source registry and FX table for the UI."""
+        from clothing_pipeline.fx import table, SYMBOLS
+        from clothing_pipeline.scraper.sources import source_options
+        from clothing_pipeline import attributes as attrs
+        return {
+            "sources": source_options(),
+            "currencies": sorted(SYMBOLS),
+            "fx": table(),
+            "colors": sorted(attrs.COLOR_FAMILIES),
+            "patterns": sorted(attrs.PATTERNS),
+            "fabrics": sorted(attrs.FABRICS),
+            "sleeves": sorted(attrs.SLEEVES),
+            "necklines": sorted({n.title() for n in attrs.NECKLINES}),
+            "fits": sorted({f.title() for f in attrs.FIT_WORDS}),
+            "genders": ["women", "men", "unisex", "kids"],
+            "categories": ["dress", "shirt", "t-shirt", "top", "jeans", "trousers",
+                           "skirt", "blazer", "kurta", "saree", "lehenga", "sweater",
+                           "hoodie", "shorts", "jacket", "co-ord"],
+            "sorts": [{"value": "relevance", "label": "Best match"},
+                      {"value": "quality", "label": "Best for try-on"},
+                      {"value": "price_asc", "label": "Price: low to high"},
+                      {"value": "price_desc", "label": "Price: high to low"},
+                      {"value": "discount", "label": "Biggest discount"},
+                      {"value": "newest", "label": "Newest observed"},
+                      {"value": "brand", "label": "Brand A-Z"}],
+        }
+
+    @app.get("/api/catalog/facets", dependencies=auth)
+    async def catalog_facets(brand: str | None = None, category: str | None = None,
+                             color_family: str | None = None, pattern: str | None = None,
+                             fabric: str | None = None, gender: str | None = None,
+                             sources: str | None = None):
+        chosen = [s for s in (sources or "").split(",") if s]
+        args = dict(brand=brand, category=category, color_family=color_family,
+                    pattern=pattern, fabric=fabric, gender=gender)
+        return await asyncio.to_thread(
+            lambda: catalog.pipeline._facets(args, chosen))
+
+    @app.post("/api/catalog/products/{product_id}/favourite", dependencies=auth)
+    async def favourite_product(product_id: int, req: FavouriteRequest | None = None):
+        note = req.note if req else None
+        return await asyncio.to_thread(catalog.toggle_favourite, product_id, note)
+
+    @app.get("/api/catalog/favourites", dependencies=auth)
+    async def list_favourites():
+        return {"products": await asyncio.to_thread(catalog.list_favourites)}
+
+    @app.get("/api/looks", dependencies=auth)
+    async def list_looks(limit: int = 100):
+        return {"looks": await asyncio.to_thread(catalog.list_looks, min(500, max(1, limit)))}
+
+    @app.post("/api/looks", dependencies=auth, status_code=201)
+    async def save_look(req: LookRequest):
+        payload = req.model_dump()
+        payload['name'] = payload['name'].strip()
+        if not payload['name']:
+            raise HTTPException(400, "Give the look a name")
+        look_id = await asyncio.to_thread(catalog.save_look, **payload)
+        return {"id": look_id}
+
+    @app.delete("/api/looks/{look_id}", dependencies=auth)
+    async def delete_look(look_id: int):
+        removed = await asyncio.to_thread(catalog.delete_look, look_id)
+        if not removed:
+            raise HTTPException(404, "Unknown look")
+        return {"status": "deleted"}
 
     @app.post("/api/assets", dependencies=auth)
     async def upload(file: UploadFile = File(...), mask: bool = False):
@@ -361,5 +557,22 @@ def create_app(settings=None, token=None, engine=None):
             if parser is not None:
                 parser.clear_cache()
         return {"status": "All session images deleted"}
+
+    @app.get("/{spa_path:path}")
+    async def spa(spa_path: str):
+        """Client-side routing fallback: a real file if it exists, else index.html.
+
+        API and health routes are registered earlier, so they always win. This
+        only catches unmatched GETs, which is exactly how an SPA expects to behave.
+        """
+        if spa_path.startswith(("api/", "health", "docs", "openapi")):
+            raise HTTPException(404)
+        built = _dist_file(spa_path)
+        if built:
+            return FileResponse(built)
+        index = _dist_file("index.html")
+        if index:
+            return FileResponse(index)
+        raise HTTPException(404)
 
     return app

@@ -28,6 +28,22 @@ class Product:
     metadata: Optional[dict] = None     # extra JSON data
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
+    # ── richer filters ───────────────────────────────────────────────────
+    price_inr: Optional[float] = None   # normalised for cross-currency compare
+    compare_at: Optional[float] = None  # original / MRP in own currency
+    discount_pct: Optional[float] = None
+    available: Optional[bool] = None
+    color_family: Optional[str] = None
+    pattern: Optional[str] = None
+    fabric: Optional[str] = None
+    sleeve: Optional[str] = None
+    neckline: Optional[str] = None
+    fit: Optional[str] = None
+    gender: Optional[str] = None
+    tryon_quality: Optional[float] = None
+    quality_label: Optional[str] = None
+    image_width: Optional[int] = None
+    image_height: Optional[int] = None
 
     def to_dict(self) -> dict:
         """Convert to a plain dictionary for API responses."""
@@ -54,6 +70,21 @@ class Product:
             "image_path": self.image_path,
             "image_url": self.image_url,
             "metadata": json.dumps(self.metadata) if self.metadata else None,
+            "price_inr": self.price_inr,
+            "compare_at": self.compare_at,
+            "discount_pct": self.discount_pct,
+            "available": None if self.available is None else int(bool(self.available)),
+            "color_family": self.color_family,
+            "pattern": self.pattern,
+            "fabric": self.fabric,
+            "sleeve": self.sleeve,
+            "neckline": self.neckline,
+            "fit": self.fit,
+            "gender": self.gender,
+            "tryon_quality": self.tryon_quality,
+            "quality_label": self.quality_label,
+            "image_width": self.image_width,
+            "image_height": self.image_height,
         }
 
     @classmethod
@@ -104,6 +135,21 @@ class Product:
             metadata=metadata,
             created_at=created_at,
             updated_at=updated_at,
+            price_inr=row.get("price_inr"),
+            compare_at=row.get("compare_at"),
+            discount_pct=row.get("discount_pct"),
+            available=None if row.get("available") is None else bool(row["available"]),
+            color_family=row.get("color_family"),
+            pattern=row.get("pattern"),
+            fabric=row.get("fabric"),
+            sleeve=row.get("sleeve"),
+            neckline=row.get("neckline"),
+            fit=row.get("fit"),
+            gender=row.get("gender"),
+            tryon_quality=row.get("tryon_quality"),
+            quality_label=row.get("quality_label"),
+            image_width=row.get("image_width"),
+            image_height=row.get("image_height"),
         )
 
 

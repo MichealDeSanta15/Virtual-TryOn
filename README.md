@@ -7,12 +7,18 @@ Target: **Windows · RTX 5060 8 GB · academic/non-commercial use**.
 Selecting/uploading a model-worn reference now extracts clothing on CPU, offers a keep/erase
 editor and requires review before studio generation. No new weights required.
 
-**Free live catalog update:** [Install the live-first scraper](docs/LIVE_CATALOG.md).
-Fresh public-feed searches from No Nasties, Femmella, Nobero and The Summer House;
-real garment photos feed into the existing try-on flow. No API key or paid provider.
-Run `scripts/setup_catalog.ps1`; no GPU/model reinstallation or Chromium needed for
-the default stores. Live failures never silently return saved products.
+**Free live catalog:** [18 verified storefronts, INR + USD](docs/LIVE_CATALOG.md).
+Live public-feed search across No Nasties, Femmella, Nobero, Snitch, Suta, House of
+Rare, Aachho, Salt Attire, Andamen, Everlane, Allbirds and more — real garment
+photos feed straight into try-on. No API key, no paid proxy, no account.
+`scripts/verify_sources.py` re-probes the registry; the allowlist, filter
+vocabulary and UI all derive from one declarative store list.
 [Full catalog/API guide](docs/CATALOG_INTEGRATION.md).
+
+**AR + new UI:** the studio is now a Vite + React + Three.js app in `frontend/`,
+built into `edgeai/web/dist` and served by the existing Python service. It adds a
+**pose-anchored AR mirror** (MediaPipe in the browser, 2D garment warp at video
+rate) alongside the diffusion studio. Camera frames never leave the device.
 
 **GPU/dress update:** [GPU residency and dress-mask controls](docs/SPEED_AND_DRESSES.md).
 Use `$env:EDGEAI_MEMORY="staged"` before startup for whole-model phase offload;

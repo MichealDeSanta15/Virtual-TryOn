@@ -9,10 +9,39 @@ import aiohttp
 from aiohttp.resolver import DefaultResolver
 from clothing_pipeline.config import USER_AGENT, MAX_IMAGE_BYTES, MAX_CATALOG_BYTES
 from clothing_pipeline.validation import normalized_image
+from .sources import STORES
 
-DOMAINS = ('myntra.com','myntassets.com','myntraassets.com','ajio.com','ajioimg.com',
-           'nonasties.in','femella.in','femmella.com','nobero.com','thesummerhouse.in','cdn.shopify.com',
-           'amazon.in','amazon.com','media-amazon.com','ssl-images-amazon.com','images-amazon.com')
+def _host(url):
+    return (urlsplit(url).hostname or '').lower()
+
+
+def _domain_variants(host):
+    """Both `example.com` and `www.example.com` are the same retailer.
+
+    Several stores redirect one to the other, and a redirect is a legitimate
+    response, not a bypass. Allowing only the registered form refused a store the
+    moment it canonicalised its own hostname.
+    """
+    bare = host[4:] if host.startswith('www.') else host
+    return (bare, 'www.' + bare)
+
+
+# Retailer hosts come from the verified registry, so adding a store cannot leave
+# the allowlist behind. The extra hosts are shared image CDNs and the legacy
+# multi-brand surfaces, which are not single-root stores.
+_EXTRA_DOMAINS = (
+    'cdn.shopify.com', 'shopifycdn.com',
+    'myntra.com', 'myntassets.com', 'myntraassets.com',
+    'ajio.com', 'ajioimg.com',
+    'amazon.in', 'amazon.com', 'media-amazon.com', 'ssl-images-amazon.com',
+    'images-amazon.com',
+)
+
+DOMAINS = tuple(dict.fromkeys(
+    [variant for s in STORES for variant in _domain_variants(_host(s.root))]
+    + [d for d in _EXTRA_DOMAINS]
+    + ['cdn.shopify.com']  # product feeds reference hashed CDN images
+))
 
 
 def allowed_url(url):

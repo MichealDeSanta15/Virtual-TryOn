@@ -17,15 +17,29 @@ class ScraperOrchestrator:
         self.last_status = []
 
     async def scrape_all(self, query):
-        from .myntra import MyntraScraper
-        from .ajio import AjioScraper
-        from .amazon import AmazonScraper
         from .network import SafeTransport
         from .shopify import PublicFeedScraper, now_utc
-        classes = {'myntra':MyntraScraper,'ajio':AjioScraper,'amazon':AmazonScraper}
+        # Browser scrapers are imported only when requested. A feed-only search
+        # must not fail because Playwright is not installed.
+        browser_classes = {}
+
+        def feed_scraper(name, transport):
+            if name in FEED_STORES:
+                return PublicFeedScraper(name, transport, self.filters)
+            if name not in browser_classes:
+                if name == 'myntra':
+                    from .myntra import MyntraScraper as cls
+                elif name == 'ajio':
+                    from .ajio import AjioScraper as cls
+                elif name == 'amazon':
+                    from .amazon import AmazonScraper as cls
+                else:
+                    raise ValueError(f'Unsupported retailer: {name}')
+                browser_classes[name] = cls
+            return browser_classes[name](transport)
+
         async with SafeTransport(self.image_dir) as transport:
-            scrapers = [PublicFeedScraper(name, transport, self.filters) if name in FEED_STORES
-                        else classes[name](transport) for name in self.sources]
+            scrapers = [feed_scraper(name, transport) for name in self.sources]
             async def run(scraper):
                 try:
                     return await asyncio.wait_for(scraper.scrape(query), timeout=100)
