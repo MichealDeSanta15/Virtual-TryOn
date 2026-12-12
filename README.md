@@ -116,6 +116,11 @@ There are two credentials:
   own asset directory, its own looks and favourites, and its own hourly budget. One
   account cannot read another's assets or jobs: a foreign asset key is simply missing,
   and a foreign job is "unknown", not "forbidden".
+* **Google sign-in** is a server-side OAuth flow with PKCE and no third-party script:
+  the button is a plain link, and the session comes back through a single-use code
+  rather than a token in the URL. Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and
+  `EDGEAI_PUBLIC_URL` to enable it — [`docs/AUTH.md`](docs/AUTH.md) has the details,
+  including why an unverified Google address cannot be linked to an existing account.
 
 Set `EDGEAI_ALLOW_SIGNUP=0` to close registration and run a private box, and
 `EDGEAI_LIMITS="render=40,search=30"` (or `off` on a trusted LAN) to change the hourly

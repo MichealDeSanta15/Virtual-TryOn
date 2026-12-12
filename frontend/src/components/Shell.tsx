@@ -12,6 +12,18 @@ const NAV: { id: Route; label: string; hint: string }[] = [
 
 type AuthMode = 'login' | 'register' | 'operator';
 
+/** The Google "G", inline. A sign-in button must not fetch an image from Google. */
+function GoogleMark() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+      <path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9 3.6l6.7-6.7C35.6 2.6 30.2.5 24 .5 14.6.5 6.5 5.9 2.6 13.8l7.8 6.1C12.3 13.7 17.7 9.5 24 9.5z" />
+      <path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.7c-.6 3-2.3 5.5-4.8 7.2l7.5 5.8c4.4-4 6.9-10 6.9-17z" />
+      <path fill="#FBBC05" d="M10.4 28.1c-.5-1.5-.8-3-.8-4.6s.3-3.1.8-4.6l-7.8-6.1C1 16.1 0 19.9 0 24s1 7.9 2.6 11.2l7.8-6.1z" />
+      <path fill="#34A853" d="M24 47.5c6.2 0 11.5-2 15.4-5.6l-7.5-5.8c-2 1.4-4.7 2.3-7.9 2.3-6.3 0-11.7-4.2-13.6-9.9l-7.8 6.1C6.5 42.1 14.6 47.5 24 47.5z" />
+    </svg>
+  );
+}
+
 function AuthDialog({ onClose }: { onClose: () => void }) {
   const pair = useStore(s => s.pair);
   const status = useStore(s => s.status);
@@ -21,9 +33,14 @@ function AuthDialog({ onClose }: { onClose: () => void }) {
   // authenticated and a signed-out browser has no token to read it with.
   const [signupOpen, setSignupOpen] = useState(true);
   const [minPassword, setMinPassword] = useState(10);
+  const [googleEnabled, setGoogleEnabled] = useState(false);
   useEffect(() => {
     api.authConfig()
-      .then(config => { setSignupOpen(config.signup); setMinPassword(config.min_password); })
+      .then(config => {
+        setSignupOpen(config.signup);
+        setMinPassword(config.min_password);
+        setGoogleEnabled(Boolean(config.google));
+      })
       .catch(() => undefined);
   }, []);
 
@@ -105,6 +122,13 @@ function AuthDialog({ onClose }: { onClose: () => void }) {
                 ? 'The operator token from the terminal. Unlimited, scoped to this machine.'
                 : identity?.email}
             </p>
+            {identity?.kind === 'user' && (
+              <p className="mt-1 text-[11px] text-muted/70">
+                {(identity as Identity & { google?: boolean }).google
+                  ? 'Signed in with Google.'
+                  : 'Signed in with an email and password.'}
+              </p>
+            )}
             <p className="mt-4 rounded-lg border border-line/70 bg-carbon/40 p-3 text-[11px]
                           leading-relaxed text-muted">
               Your uploads, renders and saved looks live in your own directory. Another
@@ -161,8 +185,29 @@ function AuthDialog({ onClose }: { onClose: () => void }) {
                 </button>
               </>
             ) : (
-              <form className="space-y-3 pt-4"
-                    onSubmit={e => { e.preventDefault(); void submit(); }}>
+              <>
+                {googleEnabled && (
+                  <>
+                    {/* A plain link, not a popup or an SDK script: the server
+                        redirects, Google authenticates, and the app gets a
+                        one-time code back. Nothing third-party is loaded. */}
+                    <a href={api.googleStartUrl()}
+                       className="mt-5 flex w-full items-center justify-center gap-3
+                                  rounded-full border border-line bg-bone/95 px-4 py-2.5
+                                  text-sm font-medium text-ink transition-colors hover:bg-white">
+                      <GoogleMark />
+                      Continue with Google
+                    </a>
+                    <div className="my-4 flex items-center gap-3 text-[10px] uppercase
+                                    tracking-[0.2em] text-muted/70">
+                      <span className="h-px flex-1 bg-line/70" />
+                      or
+                      <span className="h-px flex-1 bg-line/70" />
+                    </div>
+                  </>
+                )}
+                <form className="space-y-3"
+                      onSubmit={e => { e.preventDefault(); void submit(); }}>
                 {mode === 'register' && (
                   <>
                     <label className="label" htmlFor="name">Name</label>
@@ -185,7 +230,8 @@ function AuthDialog({ onClose }: { onClose: () => void }) {
                 <button className="btn-primary w-full" type="submit" disabled={busy || !canSubmit}>
                   {busy ? 'Checking…' : mode === 'register' ? 'Create account' : 'Sign in'}
                 </button>
-              </form>
+                </form>
+              </>
             )}
 
             {error && <p className="mt-3 text-xs text-red-300" role="alert">{error}</p>}

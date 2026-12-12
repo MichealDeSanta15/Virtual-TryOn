@@ -298,10 +298,42 @@ Verified against **PostgreSQL 16.2** on this machine, not only reviewed:
   the Studio's weights banner with `Generate` disabled, and 0 px mobile overflow. No page
   errors.
 
+## Follow-up: Google sign-in
+
+**240 tests pass against PostgreSQL 16.2**, 232 + 8 skipped without it (23 of them new
+in `tests/test_oauth.py`).
+
+- **Server-side authorization code + PKCE.** No JavaScript SDK and no third-party
+  script: the button is a link to `/api/auth/google/start`, which sets an `HttpOnly`
+  state+verifier cookie scoped to `/api/auth/google` and redirects. A callback that does
+  not return the same state is refused.
+- **The session token never enters a URL.** The callback mints a 60-second, single-use
+  code, stored only as a SHA-256 digest; the app POSTs it for the token and strips it
+  from the address bar with `history.replaceState`.
+- **Identity comes from Google, not the browser.** The code is exchanged server-to-server
+  with our client secret, and the profile is read from the userinfo endpoint with the
+  access token that exchange returned — so no JWT/RSA verification and no new
+  dependency.
+- **Linking rules.** A verified Google address links to an existing password account on
+  first use (both methods then work); an unverified one is refused, because otherwise it
+  would let someone claim an address they do not control. Closed sign-up still signs in
+  members but refuses to create accounts.
+- **A Google-only account cannot be entered with a password**, and answers with the same
+  generic message as a wrong password so the endpoint does not confirm which addresses
+  exist.
+- **In a browser**, with a dummy client id: the dialog renders the button, clicking it
+  produces a real redirect to `accounts.google.com` carrying the client id, the S256
+  challenge, the state and the exact `redirect_uri`, and no OAuth cookie is readable from
+  JavaScript.
+
 Still not verified:
 
+- **A real consent screen and a real Google token.** That needs a browser and your own
+  client credentials; the tests stub the two HTTP calls to Google and assert everything
+  on this side of them.
 - **Vercel itself.** The deployment is configured (`vercel.json`,
   `[tool.vercel] entrypoint`, `api/index.py`, `docs/VERCEL.md`) and the same ASGI app was
   run under uvicorn exactly as the function would, but no deploy was made from this
   machine: that needs the account that owns the project.
 - **The Docker image** is built and booted in CI, not on this laptop (no Docker here).
+- No account deletion, and no way to unlink Google from the UI.

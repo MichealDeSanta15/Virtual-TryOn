@@ -48,6 +48,8 @@ docker run --rm -p 8000:8000 \
 | Variable | Default | Meaning |
 |---|---|---|
 | `EDGEAI_TOKEN` | generated per process | Operator credential. **Set this** on a host: a generated one changes on every restart. |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | unset | Enables Google sign-in. See `docs/AUTH.md`. |
+| `EDGEAI_PUBLIC_URL` | derived from the request | Public origin, used to build the Google redirect URI. Set it when hosted. |
 | `EDGEAI_ALLOW_SIGNUP` | `1` | `0` closes registration and leaves only the operator token. |
 | `EDGEAI_LIMITS` | `render=40,prepare=80,mask=120,upload=240,search=30,credential=30` | Hourly budget per account. `off` disables the GPU limits (credential attempts stay bounded). |
 | `EDGEAI_DATA` | `/data` in the image | Where catalogues, accounts and uploads live. |
