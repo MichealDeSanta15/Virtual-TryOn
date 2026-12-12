@@ -2,7 +2,9 @@ import asyncio
 import hmac
 import importlib.util
 import json
+import logging
 import os
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -13,6 +15,9 @@ from fastapi.responses import FileResponse, HTMLResponse, Response, JSONResponse
 from pydantic import BaseModel, Field
 
 from .config import Settings, CATEGORIES, PRESETS
+from .accounts import Accounts, AccountError, normalise_email, check_password
+from .accounts import MIN_PASSWORD, SESSION_DAYS
+from .limits import RateLimiter, Limited
 from .camera import LatestFrame, OpenCVCamera
 from .webrtc import WebRTCReceiver
 from .engine import TryOnEngine
@@ -101,16 +106,54 @@ class OfferRequest(BaseModel):
     type: Literal["offer"]
 
 
-def create_app(settings=None, token=None, engine=None):
+class RegisterRequest(BaseModel):
+    email: str = Field(max_length=254)
+    password: str = Field(max_length=200)
+    name: str | None = Field(default=None, max_length=80)
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(max_length=254)
+    password: str = Field(max_length=200)
+
+
+class PasswordRequest(BaseModel):
+    current: str = Field(max_length=200)
+    next: str = Field(max_length=200)
+
+
+def create_app(settings=None, token=None, engine=None, accounts=None, limiter=None):
     settings = settings or Settings.from_env()
     token = token or os.environ.get("EDGEAI_TOKEN")
     if not token or len(token) < 16:
         raise ValueError("Set EDGEAI_TOKEN to a random string of at least 16 characters")
     engine = engine or TryOnEngine(settings)
+    # The operator's own flat asset directory is kept as-is; accounts get their
+    # own root, created on first use.
     store = Storage(settings.data_dir / "assets", settings.max_upload_mb)
+    accounts = accounts or Accounts(settings.data_dir / "users.db")
+    limiter = limiter or RateLimiter(settings.hourly_limits)
+    stores = {}
+    stores_lock = threading.Lock()
+
+    def store_root(principal_id):
+        return (settings.data_dir / "assets" if principal_id == "local"
+                else settings.data_dir / "users" / principal_id / "assets")
+
+    def store_for(principal_id):
+        """One Storage per account, so an asset key is only meaningful inside it."""
+        with stores_lock:
+            existing = stores.get(principal_id)
+            if existing is None:
+                existing = Storage(store_root(principal_id), settings.max_upload_mb)
+                stores[principal_id] = existing
+            return existing
     frames = LatestFrame()
     receiver = WebRTCReceiver(frames)
     camera = None
+    # One camera device, one account at a time. Without this, a second user
+    # opening the camera would silently steal the first user's preview.
+    camera_owner = None
     worker = None
     catalog_worker = None
     garment_worker = None
@@ -118,14 +161,14 @@ def create_app(settings=None, token=None, engine=None):
     catalog = CatalogService(settings, store)
     mask_busy = asyncio.Lock()
 
-    def run_prepare(progress, garment, category, mask=None):
+    def run_prepare(progress, store, garment, category, mask=None):
         source = load_rgb(store.path(garment))
         selection = load_rgb(store.path(mask)).convert('L') if mask else None
         prepared = engine.prepare_garment(source, category, mask=selection, progress=progress)
         return {'garment':store.save(prepared.image), 'mask':store.save(prepared.mask),
                 'source':garment, 'category':category, 'metadata':prepared.metadata}
 
-    def run_job(progress, **req):
+    def run_job(progress, store, **req):
         preparation = req.pop('preparation', None)
         reviewed = req.pop('garment_reviewed', False)
         person = load_rgb(store.path(req.pop("person")))
@@ -147,8 +190,12 @@ def create_app(settings=None, token=None, engine=None):
         catalog_worker = TryOnWorker(catalog.search, history=12)
         app.state.catalog_worker = catalog_worker
         app.state.catalog = catalog
+        app.state.accounts = accounts
         garment_worker = TryOnWorker(run_prepare, history=12)
         app.state.garment_worker = garment_worker
+        removed = accounts.purge_expired()
+        if removed:
+            logging.getLogger(__name__).info("Dropped %s expired sessions", removed)
         yield
         await receiver.close()
         if camera:
@@ -166,12 +213,51 @@ def create_app(settings=None, token=None, engine=None):
     app.state.frames = frames
 
     async def authorized(request: Request):
-        supplied = request.headers.get("authorization", "").removeprefix("Bearer ")
+        supplied = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
         # Never put a token in a URL, logs, referer or an image src.
-        if not hmac.compare_digest(supplied, token):
-            raise HTTPException(401, "Pair this browser using the token printed in your terminal")
+        #
+        # Two kinds of credential are accepted: the operator token printed in the
+        # terminal (this machine's owner, unlimited and scoped to 'local'), and an
+        # account session token issued by /api/auth/login. Everything downstream
+        # works off `request.state.principal`, never off the raw header.
+        if supplied:
+            if hmac.compare_digest(supplied, token):
+                request.state.principal = {"kind": "operator", "id": "local",
+                                           "email": None, "name": "This machine"}
+                return
+            user = accounts.authenticate(supplied)
+            if user is not None:
+                request.state.principal = {"kind": "user", "id": user["id"],
+                                           "email": user["email"], "name": user["name"]}
+                return
+        raise HTTPException(401, "Pair this browser using the token printed in your "
+                                 "terminal, or sign in with an account")
 
     auth = [Depends(authorized)]
+
+    def principal(request: Request) -> dict:
+        found = getattr(request.state, "principal", None)
+        if found is None:  # Only reachable if a route forgot the dependency.
+            raise HTTPException(401, "Not authenticated")
+        return found
+
+    def mine(request: Request) -> str:
+        """The owner key: 'local' for the operator, the account id otherwise."""
+        return principal(request)["id"]
+
+    def caller_store(request: Request) -> Storage:
+        return store_for(mine(request))
+
+    def spend(request: Request, action: str, cost: float = 1.0) -> None:
+        """Charge the caller's hourly budget. The operator is never limited."""
+        who = principal(request)
+        if who["kind"] == "operator":
+            return
+        try:
+            limiter.check(who["id"], action, cost)
+        except Limited as exc:
+            raise HTTPException(429, str(exc),
+                                headers={"Retry-After": str(exc.retry_after)}) from exc
 
     @app.middleware("http")
     async def security_headers(request, call_next):
@@ -296,8 +382,121 @@ def create_app(settings=None, token=None, engine=None):
         return {"service": "edgeai-tryon", "version": "0.2.0", "mode": "real-model-only",
                 "frontend": "vite" if (DIST / "index.html").is_file() else "legacy"}
 
+    # ── Accounts ─────────────────────────────────────────────────────────
+    # These are the only routes that do not require a bearer token: you cannot
+    # present a session token before you have one. They are rate-limited by the
+    # 'credential' budget for the caller's address, so a script cannot mint
+    # sessions or hammer scrypt in a loop.
+    @app.get("/api/auth/config")
+    async def auth_config():
+        """What a signed-out visitor needs to render the right form.
+
+        Deliberately says nothing about any account: only whether sign-up is
+        open and how long a password must be.
+        """
+        return {"signup": settings.allow_signup, "min_password": MIN_PASSWORD,
+                "session_days": SESSION_DAYS}
+
+    @app.post("/api/auth/register", status_code=201)
+    async def register(req: RegisterRequest, request: Request):
+        if not settings.allow_signup:
+            raise HTTPException(403, "Sign-up is closed on this server. Ask the operator "
+                                     "for the pairing token.")
+        address = normalise_email(req.email)
+        check_password(req.password)
+        _throttle_signup(request, address)
+        try:
+            created = await asyncio.to_thread(
+                accounts.register, address, req.password, req.name,
+                request.headers.get("user-agent", "")[:60])
+        except AccountError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        user = created["user"]
+        await asyncio.to_thread(store_for, user["id"])
+        return {"token": created["token"],
+                "user": {"id": user["id"], "email": user["email"], "name": user["name"]}}
+
+    @app.post("/api/auth/login")
+    async def login(req: LoginRequest, request: Request):
+        _throttle_signup(request, (req.email or "").strip().lower())
+        try:
+            session = await asyncio.to_thread(
+                accounts.login, req.email, req.password,
+                request.headers.get("user-agent", "")[:60])
+        except AccountError as exc:
+            raise HTTPException(401, str(exc)) from exc
+        user = session["user"]
+        return {"token": session["token"],
+                "user": {"id": user["id"], "email": user["email"], "name": user["name"]}}
+
+    @app.post("/api/auth/logout", dependencies=auth)
+    async def logout(request: Request):
+        supplied = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+        who = principal(request)
+        if who["kind"] == "operator":
+            return {"status": "the operator token is configured in the environment"}
+        accounts.logout(supplied)
+        return {"status": "signed out"}
+
+    @app.get("/api/auth/me", dependencies=auth)
+    async def me(request: Request):
+        who = principal(request)
+        return {"kind": who["kind"], "id": who["id"], "email": who["email"],
+                "name": who["name"],
+                "limits": None if who["kind"] == "operator" else dict(settings.hourly_limits),
+                "remaining": None if who["kind"] == "operator" else {
+                    action: limiter.remaining(who["id"], action)
+                    for action in settings.hourly_limits}}
+
+    @app.post("/api/auth/password", dependencies=auth)
+    async def change_password(req: PasswordRequest, request: Request):
+        who = principal(request)
+        if who["kind"] == "operator":
+            raise HTTPException(400, "The operator token is changed in the environment, "
+                                     "not here.")
+        try:
+            await asyncio.to_thread(accounts.change_password, who["id"], req.current, req.next)
+        except AccountError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        # change_password drops every session, including this one.
+        return {"status": "password changed; sign in again"}
+
+    @app.get("/api/auth/sessions", dependencies=auth)
+    async def list_sessions(request: Request):
+        who = principal(request)
+        if who["kind"] == "operator":
+            return {"sessions": [], "note": "operator token, not a session"}
+        return {"sessions": await asyncio.to_thread(accounts.list_sessions, who["id"])}
+
+    @app.delete("/api/auth/sessions/{session_id}", dependencies=auth)
+    async def revoke_session(session_id: str, request: Request):
+        who = principal(request)
+        if who["kind"] == "operator":
+            raise HTTPException(400, "The operator token is not a session")
+        if len(session_id) < 8 or len(session_id) > 64:
+            raise HTTPException(400, "Invalid session id")
+        removed = await asyncio.to_thread(accounts.revoke_session, who["id"], session_id)
+        if not removed:
+            raise HTTPException(404, "Unknown session")
+        return {"status": "signed out"}
+
+    def _throttle_signup(request: Request, address: str) -> None:
+        """Bound credential attempts per client address, not per account.
+
+        A wrong-password loop and a sign-up loop both cost the same scrypt work,
+        so they share one bucket keyed by address: this is what stops the login
+        endpoint from being a free CPU heater.
+        """
+        host = (request.client.host if request.client else "unknown") or "unknown"
+        try:
+            limiter.check(f"ip:{host}", "credential", 1.0)
+        except Limited as exc:
+            raise HTTPException(429, str(exc),
+                                headers={"Retry-After": str(exc.retry_after)}) from exc
+
     @app.get("/api/status", dependencies=auth)
-    async def status():
+    async def status(request: Request):
+        who = principal(request)
         return {"models_present": all((settings.model_dir/p).exists() for p in ("base", "catvton", "parser", "vae")),
                 "torch_installed": importlib.util.find_spec("torch") is not None,
                 "pipeline_loaded": engine.pipeline is not None,
@@ -310,10 +509,16 @@ def create_app(settings=None, token=None, engine=None):
                 "offload": settings.effective_memory_mode != "resident",
                 "memory_mode": settings.effective_memory_mode, "categories": CATEGORIES,
                 "frontend": "vite" if (DIST / "index.html").is_file() else "legacy",
+                "accounts": {"signup": settings.allow_signup,
+                             "registered": accounts.count()},
+                "identity": {"kind": who["kind"], "email": who["email"], "name": who["name"]},
+                "remaining": None if who["kind"] == "operator" else {
+                    action: limiter.remaining(who["id"], action)
+                    for action in settings.hourly_limits},
                 "version": "0.2.0"}
 
     @app.post("/api/catalog/search", dependencies=auth, status_code=202)
-    async def catalog_search(req: CatalogRequest):
+    async def catalog_search(req: CatalogRequest, request: Request):
         from clothing_pipeline.search.engine import SearchEngine
         from clothing_pipeline.scraper.sources import ALL_SOURCES
         SearchEngine.parse_budget(req.budget)  # Reject invalid filters before starting work.
@@ -324,19 +529,20 @@ def create_app(settings=None, token=None, engine=None):
         for slug in ([req.source] if req.source else (req.sources or [])):
             if slug and slug not in ALL_SOURCES:
                 raise HTTPException(400, f"Unknown source: {slug}")
+        spend(request, "search")
         values = req.model_dump()
         values['scrape_if_empty'] = values.pop('live')
         # `source` stays for old callers; `sources` is the multi-select path.
         if values.get('source') and not values.get('sources'):
             values['sources'] = [values['source']]
         try:
-            return {"id": catalog_worker.submit(**values)}
+            return {"id": catalog_worker.submit(owner=mine(request), **values)}
         except BusyError as exc:
             raise HTTPException(409, str(exc)) from exc
 
     @app.get("/api/catalog/search/{job_id}", dependencies=auth)
-    async def catalog_search_status(job_id: str):
-        try: return catalog_worker.get(job_id)
+    async def catalog_search_status(job_id: str, request: Request):
+        try: return catalog_worker.get(job_id, owner=mine(request))
         except KeyError: raise HTTPException(404,"Unknown or expired catalog search")
 
     @app.get("/api/catalog/products/{product_id}/image", dependencies=auth)
@@ -351,8 +557,8 @@ def create_app(settings=None, token=None, engine=None):
         return Response(await asyncio.to_thread(thumbnail), media_type="image/png")
 
     @app.post("/api/catalog/products/{product_id}/select", dependencies=auth)
-    async def select_product(product_id: int):
-        return await asyncio.to_thread(catalog.select, product_id)
+    async def select_product(product_id: int, request: Request):
+        return await asyncio.to_thread(catalog.select, product_id, caller_store(request))
 
     @app.get("/api/catalog/meta", dependencies=auth)
     async def catalog_meta():
@@ -400,139 +606,166 @@ def create_app(settings=None, token=None, engine=None):
             lambda: catalog.pipeline._facets(args, chosen))
 
     @app.post("/api/catalog/products/{product_id}/favourite", dependencies=auth)
-    async def favourite_product(product_id: int, req: FavouriteRequest | None = None):
+    async def favourite_product(request: Request, product_id: int,
+                                req: FavouriteRequest | None = None):
         note = req.note if req else None
-        return await asyncio.to_thread(catalog.toggle_favourite, product_id, note)
+        return await asyncio.to_thread(catalog.toggle_favourite, product_id, note,
+                                       mine(request))
 
     @app.get("/api/catalog/favourites", dependencies=auth)
-    async def list_favourites():
-        return {"products": await asyncio.to_thread(catalog.list_favourites)}
+    async def list_favourites(request: Request):
+        return {"products": await asyncio.to_thread(catalog.list_favourites, mine(request))}
 
     @app.get("/api/looks", dependencies=auth)
-    async def list_looks(limit: int = 100):
-        return {"looks": await asyncio.to_thread(catalog.list_looks, min(500, max(1, limit)))}
+    async def list_looks(request: Request, limit: int = 100):
+        return {"looks": await asyncio.to_thread(
+            catalog.list_looks, min(500, max(1, limit)), mine(request))}
 
     @app.post("/api/looks", dependencies=auth, status_code=201)
-    async def save_look(req: LookRequest):
+    async def save_look(req: LookRequest, request: Request):
         payload = req.model_dump()
         payload['name'] = payload['name'].strip()
         if not payload['name']:
             raise HTTPException(400, "Give the look a name")
-        look_id = await asyncio.to_thread(catalog.save_look, **payload)
+        look_id = await asyncio.to_thread(catalog.save_look, owner=mine(request), **payload)
         return {"id": look_id}
 
     @app.delete("/api/looks/{look_id}", dependencies=auth)
-    async def delete_look(look_id: int):
-        removed = await asyncio.to_thread(catalog.delete_look, look_id)
+    async def delete_look(look_id: int, request: Request):
+        removed = await asyncio.to_thread(catalog.delete_look, look_id, mine(request))
         if not removed:
             raise HTTPException(404, "Unknown look")
         return {"status": "deleted"}
 
     @app.post("/api/assets", dependencies=auth)
-    async def upload(file: UploadFile = File(...), mask: bool = False):
+    async def upload(request: Request, file: UploadFile = File(...), mask: bool = False):
+        spend(request, "upload")
+        own = caller_store(request)
         try:
-            data = await file.read(store.max_bytes + 1)
-            key = await asyncio.to_thread(store.upload, data, mask)
+            data = await file.read(own.max_bytes + 1)
+            key = await asyncio.to_thread(own.upload, data, mask)
         finally:
             await file.close()
         return {"id": key}
 
     @app.get("/api/assets/{key}", dependencies=auth)
-    async def asset(key: str):
-        return FileResponse(store.path(key), media_type="image/png")
+    async def asset(key: str, request: Request):
+        return FileResponse(caller_store(request).path(key), media_type="image/png")
 
     @app.post("/api/garments/prepare", dependencies=auth, status_code=202)
-    async def prepare_garment(req: GarmentPrepareRequest):
-        store.path(req.garment)
-        if req.mask: store.path(req.mask)
+    async def prepare_garment(req: GarmentPrepareRequest, request: Request):
+        own = caller_store(request)
+        own.path(req.garment)
+        if req.mask: own.path(req.mask)
+        spend(request, "prepare")
         try:
-            return {"id":garment_worker.submit(**req.model_dump())}
+            return {"id": garment_worker.submit(owner=mine(request), store=own,
+                                                **req.model_dump())}
         except BusyError as exc:
             raise HTTPException(409, str(exc)) from exc
 
     @app.get("/api/garments/prepare/{job_id}", dependencies=auth)
-    async def garment_preparation(job_id: str):
-        try: return garment_worker.get(job_id)
+    async def garment_preparation(job_id: str, request: Request):
+        try: return garment_worker.get(job_id, owner=mine(request))
         except KeyError: raise HTTPException(404, "Unknown/expired garment preparation")
 
     @app.post("/api/mask", dependencies=auth)
-    async def mask(req: MaskRequest):
+    async def mask(req: MaskRequest, request: Request):
+        own = caller_store(request)
         if mask_busy.locked():
             raise HTTPException(409, "Mask parser is busy")
         async with mask_busy:
-            person = load_rgb(store.path(req.person))
+            person = load_rgb(own.path(req.person))
+            spend(request, "mask")
             try:
                 mask, parsing = await asyncio.to_thread(engine.make_mask, person, req.category,
                                                           profile=req.profile, hem_fraction=req.hem_fraction, flare=req.flare, sleeves=req.sleeves)
             except Exception as exc:
                 raise HTTPException(422, f"Automatic masking unavailable: {exc}. Paint a manual mask instead.") from exc
-            return {"mask": store.save(mask), "parsing": store.save(parsing)}
+            return {"mask": own.save(mask), "parsing": own.save(parsing)}
 
     @app.post("/api/jobs", dependencies=auth, status_code=202)
-    async def submit(req: GenerateRequest):
+    async def submit(req: GenerateRequest, request: Request):
+        own = caller_store(request)
+        owner = mine(request)
         for key in (req.person, req.garment, req.mask):
             if key:
-                store.path(key)
+                own.path(key)
         if req.garment_reviewed and not req.preparation:
             raise HTTPException(400, 'Reviewed references require a preparation ID.')
         if req.preparation:
-            try: prepared = garment_worker.get(req.preparation)
+            try: prepared = garment_worker.get(req.preparation, owner=owner)
             except KeyError: raise HTTPException(409, 'Garment preparation expired. Extract and review again.')
             r = prepared.get('result') or {}
             if prepared['state'] != 'done' or r.get('garment') != req.garment or r.get('category') != req.category:
                 raise HTTPException(409, 'Prepared garment/category mismatch. Extract the current reference again.')
             if not req.garment_reviewed:
                 raise HTTPException(400, 'Review the garment-only preview before generating.')
+        spend(request, "render")
         try:
-            return {"id": worker.submit(**req.model_dump())}
+            return {"id": worker.submit(owner=owner, store=own, **req.model_dump())}
         except BusyError as exc:
             raise HTTPException(409, str(exc)) from exc
 
     @app.get("/api/jobs/{job_id}", dependencies=auth)
-    async def job(job_id: str):
+    async def job(job_id: str, request: Request):
         try:
-            return worker.get(job_id)
+            return worker.get(job_id, owner=mine(request))
         except KeyError:
             raise HTTPException(404, "Unknown/expired job")
 
     @app.delete("/api/jobs/{job_id}", dependencies=auth)
-    async def cancel(job_id: str):
+    async def cancel(job_id: str, request: Request):
         try:
-            worker.cancel(job_id)
+            worker.cancel(job_id, owner=mine(request))
             return {"status": "cancellation requested; active CUDA work finishes safely"}
         except KeyError:
             raise HTTPException(404, "Unknown/expired job")
 
     @app.post("/api/camera/open", dependencies=auth)
-    async def camera_open(req: CameraRequest):
-        nonlocal camera
+    async def camera_open(req: CameraRequest, request: Request):
+        nonlocal camera, camera_owner
+        owner = mine(request)
+        if camera_owner is not None and camera_owner != owner:
+            raise HTTPException(409, "The camera is being used by another account")
         await receiver.close()
         if camera:
             await asyncio.to_thread(camera.release)
         source = int(req.source) if req.source.isdigit() else req.source
         camera = OpenCVCamera(source, frames).start()
+        camera_owner = owner
         return {"status": "opening"}
 
     @app.post("/api/camera/offer", dependencies=auth)
-    async def offer(req: OfferRequest):
-        nonlocal camera
+    async def offer(req: OfferRequest, request: Request):
+        nonlocal camera, camera_owner
+        owner = mine(request)
+        if camera_owner is not None and camera_owner != owner:
+            raise HTTPException(409, "The camera is being used by another account")
         if camera:
             await asyncio.to_thread(camera.release)
             camera = None
+        camera_owner = owner
         return await receiver.offer(req.sdp, req.type)
 
     @app.post("/api/camera/close", dependencies=auth)
-    async def camera_close():
-        nonlocal camera
+    async def camera_close(request: Request):
+        nonlocal camera, camera_owner
+        owner = mine(request)
+        if camera_owner is not None and camera_owner != owner:
+            raise HTTPException(409, "The camera is being used by another account")
         await receiver.close()
         if camera:
             await asyncio.to_thread(camera.release)
             camera = None
+        camera_owner = None
         frames.clear()
         return {"status": "closed"}
 
     @app.get("/api/camera/frame", dependencies=auth)
-    async def camera_frame():
+    async def camera_frame(request: Request):
+        if camera_owner is not None and camera_owner != mine(request):
+            raise HTTPException(409, "The camera is being used by another account")
         ok, frame = frames.read()
         if not ok:
             return Response(status_code=204)
@@ -546,23 +779,33 @@ def create_app(settings=None, token=None, engine=None):
         return Response(buf.tobytes(), media_type="image/jpeg")
 
     @app.post("/api/camera/capture", dependencies=auth)
-    async def capture():
+    async def capture(request: Request):
+        own = caller_store(request)
+        owner = mine(request)
+        if camera_owner is not None and camera_owner != owner:
+            raise HTTPException(409, "The camera is being used by another account")
         ok, frame = frames.read()
         if not ok:
             raise HTTPException(409, "No fresh camera frame. Pair a phone or open a webcam.")
         image = bgr_to_pil(frame)
         image.thumbnail((2048, 2048))
-        return {"id": store.save(image)}
+        return {"id": own.save(image)}
 
     @app.delete("/api/session", dependencies=auth)
-    async def clear_session():
+    async def clear_session(request: Request):
+        own = caller_store(request)
+        owner = mine(request)
         with worker.lock, garment_worker.lock:
-            if (any(j.finished is None for j in worker.jobs.values()) or
-                    any(j.finished is None for j in garment_worker.jobs.values()) or mask_busy.locked()):
+            running = [j for jobs in (worker.jobs, garment_worker.jobs)
+                       for j in jobs.values()
+                       if j.owner == owner and j.finished is None]
+            if running or mask_busy.locked():
                 raise HTTPException(409, "Wait for jobs/masking to finish before clearing files")
-            store.clear()
-            worker.jobs.clear()
-            garment_worker.jobs.clear()
+            # Only this principal's files and job records, never another
+            # account's. The shared product catalogue is untouched.
+            own.clear()
+            worker.forget(owner)
+            garment_worker.forget(owner)
             parser = getattr(engine, "parser", None)
             if parser is not None:
                 parser.clear_cache()

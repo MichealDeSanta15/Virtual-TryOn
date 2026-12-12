@@ -169,6 +169,19 @@ export const auth = {
   clear: () => sessionStorage.removeItem(TOKEN_KEY),
 };
 
+export interface Account {
+  id: string;
+  email: string;
+  name: string;
+}
+
+/** Who the current bearer token belongs to, as the server sees it. */
+export interface Identity {
+  kind: 'operator' | 'user';
+  email: string | null;
+  name: string;
+}
+
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
     super(message);
@@ -199,6 +212,28 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 export const api = {
   status: () => request<Record<string, unknown>>('/api/status'),
   meta: () => request<CatalogMeta>('/api/catalog/meta'),
+
+  // ── Accounts ─────────────────────────────────────────────────────────
+  // The token these return is the only credential the browser ever holds; it is
+  // kept in sessionStorage by the caller, never in a URL or a cookie.
+  register: (email: string, password: string, name?: string) =>
+    request<{ token: string; user: Account }>('/api/auth/register', {
+      method: 'POST', body: JSON.stringify({ email, password, name }),
+    }),
+  // What the server allows before we hold any credential. `/api/status` is
+  // authenticated, so a signed-out browser has to ask this separately.
+  login: (email: string, password: string) =>
+    request<{ token: string; user: Account }>('/api/auth/login', {
+      method: 'POST', body: JSON.stringify({ email, password }),
+    }),
+  authConfig: () =>
+    request<{ signup: boolean; min_password: number; session_days: number }>('/api/auth/config'),
+  logout: () => request<{ status: string }>('/api/auth/logout', { method: 'POST' }),
+  me: () => request<Identity & { limits: Record<string, number> | null }>('/api/auth/me'),
+  changePassword: (current: string, next: string) =>
+    request<{ status: string }>('/api/auth/password', {
+      method: 'POST', body: JSON.stringify({ current, next }),
+    }),
 
   searchCatalog: (body: SearchParams) =>
     request<{ id: string }>('/api/catalog/search', {

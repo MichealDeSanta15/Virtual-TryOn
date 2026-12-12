@@ -329,28 +329,29 @@ class ProductDB:
 
     # ── Looks & favourites ───────────────────────────────────────────────
 
-    def save_look(self, *, name, person_path=None, result_path=None,
+    def save_look(self, *, name, owner="local", person_path=None, result_path=None,
                   garment_path=None, product_id=None, category=None,
                   preset=None, seed=None, metrics=None) -> int:
         conn = self._get_conn()
         try:
             cursor = conn.execute(
                 """INSERT INTO looks
-                   (name, person_path, result_path, garment_path, product_id,
+                   (owner, name, person_path, result_path, garment_path, product_id,
                     category, preset, seed, metrics)
-                   VALUES (?,?,?,?,?,?,?,?,?)""",
-                (name, person_path, result_path, garment_path, product_id,
+                   VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                (owner, name, person_path, result_path, garment_path, product_id,
                  category, preset, seed, json.dumps(metrics) if metrics else None))
             conn.commit()
             return cursor.lastrowid
         finally:
             self._close_if_owned(conn)
 
-    def list_looks(self, limit: int = 100) -> List[Dict]:
+    def list_looks(self, limit: int = 100, owner="local") -> List[Dict]:
         conn = self._get_conn()
         try:
             rows = conn.execute(
-                "SELECT * FROM looks ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+                "SELECT * FROM looks WHERE owner = ? ORDER BY id DESC LIMIT ?",
+                (owner, limit)).fetchall()
             out = []
             for row in rows:
                 item = dict(row)
@@ -363,41 +364,45 @@ class ProductDB:
         finally:
             self._close_if_owned(conn)
 
-    def delete_look(self, look_id: int) -> bool:
+    def delete_look(self, look_id: int, owner="local") -> bool:
         conn = self._get_conn()
         try:
-            cursor = conn.execute("DELETE FROM looks WHERE id = ?", (look_id,))
+            cursor = conn.execute("DELETE FROM looks WHERE id = ? AND owner = ?",
+                                  (look_id, owner))
             conn.commit()
             return cursor.rowcount > 0
         finally:
             self._close_if_owned(conn)
 
-    def toggle_favourite(self, product_id: int, note=None) -> bool:
+    def toggle_favourite(self, product_id: int, note=None, owner="local") -> bool:
         """Add if absent, remove if present. Returns True when now favourited."""
         conn = self._get_conn()
         try:
             exists = conn.execute(
-                "SELECT id FROM favourites WHERE product_id = ?", (product_id,)).fetchone()
+                "SELECT id FROM favourites WHERE product_id = ? AND owner = ?",
+                (product_id, owner)).fetchone()
             if exists:
-                conn.execute("DELETE FROM favourites WHERE product_id = ?", (product_id,))
+                conn.execute("DELETE FROM favourites WHERE product_id = ? AND owner = ?",
+                             (product_id, owner))
                 conn.commit()
                 return False
             conn.execute(
-                "INSERT INTO favourites (product_id, note) VALUES (?, ?)",
-                (product_id, note))
+                "INSERT INTO favourites (owner, product_id, note) VALUES (?, ?, ?)",
+                (owner, product_id, note))
             conn.commit()
             return True
         finally:
             self._close_if_owned(conn)
 
-    def list_favourites(self) -> List[Dict]:
+    def list_favourites(self, owner="local") -> List[Dict]:
         conn = self._get_conn()
         try:
             rows = conn.execute(
                 """SELECT f.id AS favourite_id, f.note, f.created_at AS saved_at,
                           p.*
                    FROM favourites f JOIN products p ON p.id = f.product_id
-                   ORDER BY f.id DESC""").fetchall()
+                   WHERE f.owner = ?
+                   ORDER BY f.id DESC""", (owner,)).fetchall()
             return [dict(r) for r in rows]
         finally:
             self._close_if_owned(conn)

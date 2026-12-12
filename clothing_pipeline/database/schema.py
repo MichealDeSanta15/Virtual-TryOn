@@ -12,7 +12,7 @@ from clothing_pipeline.config import DB_PATH, DB_JOURNAL_MODE
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA_SQL = """
 -- ── Products table ──────────────────────────────────────────────────────
@@ -73,9 +73,10 @@ CREATE TABLE IF NOT EXISTS cache_entries (
     created_at      DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
--- ── Saved looks (v3) ────────────────────────────────────────────────────
+-- ── Saved looks (v3, owner-scoped since v4) ─────────────────────────────
 CREATE TABLE IF NOT EXISTS looks (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner           TEXT NOT NULL DEFAULT 'local',
     name            TEXT NOT NULL,
     person_path     TEXT,
     result_path     TEXT,
@@ -88,12 +89,16 @@ CREATE TABLE IF NOT EXISTS looks (
     created_at      DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
--- ── Favourites (v3) ─────────────────────────────────────────────────────
+-- ── Favourites (v3, owner-scoped since v4) ──────────────────────────────
+-- The unique key is (owner, product_id): two people may like the same piece,
+-- and one person liking it twice is still one row.
 CREATE TABLE IF NOT EXISTS favourites (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    product_id      INTEGER UNIQUE NOT NULL,
+    owner           TEXT NOT NULL DEFAULT 'local',
+    product_id      INTEGER NOT NULL,
     note            TEXT,
-    created_at      DATETIME DEFAULT CURRENT_TIMESTAMP
+    created_at      DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(owner, product_id)
 );
 
 -- ── Indexes ─────────────────────────────────────────────────────────────
@@ -128,8 +133,54 @@ _V2_INDEXES = (
 )
 
 
-def _columns(conn):
-    return {row[1] for row in conn.execute("PRAGMA table_info(products)")}
+def _columns(conn, table="products"):
+    return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _has_table(conn, table):
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+    ).fetchone() is not None
+
+
+def _migrate_v4(conn):
+    """Give looks and favourites an owner.
+
+    `favourites.product_id` used to be UNIQUE on its own, which cannot simply be
+    widened with ALTER TABLE, so the table is rebuilt. Existing rows belong to
+    'local' — the operator namespace — which is exactly who created them.
+    """
+    if _has_table(conn, "looks") and "owner" not in _columns(conn, "looks"):
+        conn.execute("ALTER TABLE looks ADD COLUMN owner TEXT NOT NULL DEFAULT 'local'")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_looks_owner ON looks(owner, id)")
+
+    if not _has_table(conn, "favourites"):
+        return
+    if "owner" in _columns(conn, "favourites"):
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_favourites_owner"
+                     " ON favourites(owner, product_id)")
+        return
+    # SQLite ignores a UNIQUE declared inline on the old table once the table is
+    # rebuilt, and the DROP/RENAME sequence below removes it for good.
+    conn.execute("""
+        CREATE TABLE favourites_v4 (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            owner           TEXT NOT NULL DEFAULT 'local',
+            product_id      INTEGER NOT NULL,
+            note            TEXT,
+            created_at      DATETIME DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(owner, product_id)
+        )
+    """)
+    conn.execute("""
+        INSERT INTO favourites_v4 (id, owner, product_id, note, created_at)
+        SELECT id, 'local', product_id, note, created_at FROM favourites
+    """)
+    conn.execute("DROP TABLE favourites")
+    conn.execute("ALTER TABLE favourites_v4 RENAME TO favourites")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_favourites_owner"
+                 " ON favourites(owner, product_id)")
+    logger.info("Favourites rebuilt with an owner column")
 
 
 def migrate(conn: sqlite3.Connection) -> int:
@@ -153,6 +204,11 @@ def migrate(conn: sqlite3.Connection) -> int:
         # already run by here; the version bump records the intent.
         version = 3
         logger.info("Catalog schema migrated to v3 (looks, favourites)")
+
+    if version < 4:
+        _migrate_v4(conn)
+        version = 4
+        logger.info("Catalog schema migrated to v4 (per-account ownership)")
 
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.commit()

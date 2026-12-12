@@ -264,20 +264,22 @@ class ClothingPipeline:
         return self._facets(filters, chosen)
 
     # ── Looks & favourites pass-through ──────────────────────────────────
+    # Every one of these is scoped to an owner: 'local' is the machine owner,
+    # an account id is that account. Nothing here is global any more.
     def save_look(self, **kwargs):
         return self.db.save_look(**kwargs)
 
-    def list_looks(self, limit=100):
-        return self.db.list_looks(limit)
+    def list_looks(self, limit=100, owner="local"):
+        return self.db.list_looks(limit, owner)
 
-    def delete_look(self, look_id):
-        return self.db.delete_look(look_id)
+    def delete_look(self, look_id, owner="local"):
+        return self.db.delete_look(look_id, owner)
 
-    def toggle_favourite(self, product_id, note=None):
-        return self.db.toggle_favourite(product_id, note)
+    def toggle_favourite(self, product_id, note=None, owner="local"):
+        return self.db.toggle_favourite(product_id, note, owner)
 
-    def list_favourites(self):
-        items = self.db.list_favourites()
+    def list_favourites(self, owner="local"):
+        items = self.db.list_favourites(owner)
         return self._usable_like(items)
 
 

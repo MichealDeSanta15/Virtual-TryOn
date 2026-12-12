@@ -215,7 +215,39 @@ Defects found and fixed during this verification:
 
 Still not verified:
 
-- Multi-user authentication; the service still uses one shared bearer token.
+- Email verification, password reset by mail, OAuth, or any hosted identity provider.
+  Accounts are a local email + password store; sessions are bearer tokens in
+  `sessionStorage`.
 - Browsers other than Chromium, physical phones, HTTPS certificate trust.
 - Diffusion quality on lower-body garments and dresses, and the balanced/quality presets.
 - Timing on any GPU other than this laptop RTX 5060, and thermal throttling over long runs.
+
+## Follow-up: faster solver, scroll runway, render progress and accounts
+
+**184 tests pass** (up from 163). The engine numbers below were measured on the same
+RTX 5060 Laptop GPU, `staged` offload and `channels_last` on.
+
+- **Solver.** DDIM replaced with DPM-Solver++ 2M Karras and the preset step counts
+  retuned to match. Balanced 15.71 s → **11.41 s**, dress 20.27 s → **13.24 s**,
+  quality 65.69 s → **36.49 s**, draft 4.71 s → **4.21 s**. A side-by-side of
+  `ddim-balanced` and `dpmpp-balanced` at the same seed and resolution showed no
+  visible quality loss; both reproduced the garment's printed graphic correctly. The
+  switch is safe here because this diffusers build keeps `init_noise_sigma == 1.0` and
+  leaves `scale_model_input` a no-op for both solvers, so latent preparation is
+  unchanged. `EDGEAI_SCHEDULER` selects `dpmpp` (default), `unipc` or `ddim`.
+- **Live render progress.** The denoising loop reports every step through
+  `pipeline.step_callback` → `engine.step_callback` → the worker's `partial`
+  snapshot. Observed in a real browser render: `3/18 → 6/18 → 11/18 → 16/18 → 18/18`,
+  then `Compositing`, then the result. The Studio draws those numbers; it is not a
+  timer.
+- **Scroll runway.** The Discover page opens on a pinned 300vh section that swaps
+  garments as you scroll. Cutouts are made in the browser from the same matte the AR
+  mirror uses, so nothing new is fetched to lay out the page. Verified at 1440×1000 and
+  390×844 with 0 px horizontal overflow and no page errors.
+- **Accounts.** `scrypt` password hashes and SHA-256 session digests in a local SQLite
+  file; per-account asset directories, looks, favourites, job records and hourly
+  budgets. Verified by test: a second account gets 404 for another's asset key and
+  another's job id (not 403 — the job must not be confirmed to exist), and
+  `/api/session` clears only the caller's files. Verified in the browser: register →
+  chip shows the account and its remaining renders → reload keeps the session → sign
+  out returns to the sign-in form.

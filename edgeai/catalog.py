@@ -36,33 +36,36 @@ class CatalogService:
     def featured(self, limit=8):
         return [self.public_product(item) for item in self.pipeline.featured(limit)]
 
-    def select(self, product_id):
+    def select(self, product_id, store=None):
         item = self.pipeline.get_product(product_id)
         if not item:
             raise FileNotFoundError('Product or image no longer exists')
         if not item['tryon_supported']:
             raise ValueError('This product category is not mapped to a supported single '
                              'garment. Upload a suitable product photo manually instead.')
-        asset = self.store.save(load_rgb(item['image_path']))
+        # The prepared garment becomes an asset in the caller's own store, so a
+        # selection made by one account is never visible to another.
+        asset = (store or self.store).save(load_rgb(item['image_path']))
         return {'garment': asset, 'source_garment': asset, 'requires_preparation': True,
                 'category': item['tryon_category'],
                 'product': self.public_product(item)}
 
     # ── Looks & favourites ───────────────────────────────────────────────
-    def save_look(self, **payload):
-        return self.pipeline.save_look(**payload)
+    # `owner` is 'local' for the operator and the account id for everyone else.
+    def save_look(self, owner='local', **payload):
+        return self.pipeline.save_look(owner=owner, **payload)
 
-    def list_looks(self, limit=100):
-        return self.pipeline.list_looks(limit)
+    def list_looks(self, limit=100, owner='local'):
+        return self.pipeline.list_looks(limit, owner)
 
-    def delete_look(self, look_id):
-        return self.pipeline.delete_look(look_id)
+    def delete_look(self, look_id, owner='local'):
+        return self.pipeline.delete_look(look_id, owner)
 
-    def toggle_favourite(self, product_id, note=None):
-        liked = self.pipeline.toggle_favourite(product_id, note)
+    def toggle_favourite(self, product_id, note=None, owner='local'):
+        liked = self.pipeline.toggle_favourite(product_id, note, owner)
         return {'product_id': product_id, 'favourite': liked}
 
-    def list_favourites(self):
+    def list_favourites(self, owner='local'):
         return [self.public_product(item) | {'saved_at': item.get('saved_at'),
                                              'note': item.get('note')}
-                for item in self.pipeline.list_favourites()]
+                for item in self.pipeline.list_favourites(owner)]

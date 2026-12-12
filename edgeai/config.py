@@ -1,8 +1,13 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 import os
 
 ROOT = Path(__file__).resolve().parents[1]
+
+# What one account may spend per hour. The operator token is exempt. Diffusion is
+# the one that matters: 40 stills an hour already saturates a single GPU.
+HOUR_LIMITS = {"render": 40, "prepare": 80, "mask": 120, "upload": 240,
+               "search": 30, "credential": 30}
 
 @dataclass(frozen=True)
 class Settings:
@@ -21,6 +26,11 @@ class Settings:
     # multistep solvers reach the same result in roughly half the steps, which is
     # the difference between a ~30 s and a ~15 s still at 768x1024.
     scheduler: str = "dpmpp"
+    # Accounts. The operator token still works; these gate who else may join and
+    # how much of the GPU they can take. Zero disables a limit entirely.
+    allow_signup: bool = True
+    unlimited: tuple = ()
+    hourly_limits: dict = field(default_factory=lambda: dict(HOUR_LIMITS), compare=False)
 
     @property
     def effective_memory_mode(self):
@@ -41,9 +51,29 @@ class Settings:
         scheduler = (os.getenv('EDGEAI_SCHEDULER') or 'dpmpp').lower()
         if scheduler not in ('dpmpp', 'unipc', 'ddim'):
             raise ValueError('EDGEAI_SCHEDULER must be dpmpp, unipc or ddim')
+        # EDGEAI_LIMITS="render=40,search=30" or "off" for a trusted LAN.
+        limits = dict(HOUR_LIMITS)
+        raw_limits = (os.getenv('EDGEAI_LIMITS') or '').strip()
+        if raw_limits:
+            if raw_limits.lower() in ('off', 'none', 'unlimited'):
+                limits = {}
+            else:
+                limits = {}
+                for part in raw_limits.split(','):
+                    if not part.strip():
+                        continue
+                    name, _, value = part.partition('=')
+                    name = name.strip()
+                    if name not in HOUR_LIMITS:
+                        raise ValueError(f'EDGEAI_LIMITS: unknown action {name!r}')
+                    if not value.strip().isdigit():
+                        raise ValueError(f'EDGEAI_LIMITS: {name} needs a whole number')
+                    limits[name] = int(value)
+        allow_signup = (os.getenv('EDGEAI_ALLOW_SIGNUP') or '1').lower() not in ('0', 'false', 'no', 'off')
         return cls(model_dir=Path(os.getenv("EDGEAI_MODELS", ROOT / "models")),
                    data_dir=Path(os.getenv("EDGEAI_DATA", ROOT / "data")),
-                   offload=mode != "resident", memory_mode=mode, scheduler=scheduler)
+                   offload=mode != "resident", memory_mode=mode, scheduler=scheduler,
+                   allow_signup=allow_signup, hourly_limits=limits)
 
     def prepare_environment(self):
         # Set before importing transformers / huggingface_hub.

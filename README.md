@@ -82,12 +82,28 @@ size, so a public deployment is really two pieces:
    beyond a session token.
 2. **Studio tier** — your own machine, reached over HTTPS.
 
-The service authenticates with a single bearer token (`EDGEAI_TOKEN`) printed at
-startup and paired in the browser through `sessionStorage`. That is a personal-appliance
-model: one owner, one box. **It is not multi-user auth.** Before opening the Studio to
-strangers you need real accounts (per-user storage, password hashing or an OAuth
-provider, per-user rate limits) — the token grants full studio access to anyone who
-holds it, including the ability to read other sessions' assets.
+There are two credentials:
+
+* `EDGEAI_TOKEN`, printed at startup, is the **operator** credential. It belongs to the
+  machine's owner, is exempt from rate limits, and owns the files under
+  `data/assets/` that predate accounts. Pair it in the browser through
+  `sessionStorage` — never a URL, a log or a cookie.
+* **Accounts** are for everyone else. `POST /api/auth/register` takes an email and a
+  password of at least 10 characters, returns a session token once, and stores only a
+  scrypt hash of the password and a SHA-256 digest of the token. Each account gets its
+  own asset directory, its own looks and favourites, and its own hourly budget. One
+  account cannot read another's assets or jobs: a foreign asset key is simply missing,
+  and a foreign job is "unknown", not "forbidden".
+
+Set `EDGEAI_ALLOW_SIGNUP=0` to close registration and run a private box, and
+`EDGEAI_LIMITS="render=40,search=30"` (or `off` on a trusted LAN) to change the hourly
+budgets. Credential attempts stay bounded even with `off`, because unlimited scrypt is a
+denial-of-service on the machine.
+
+The accounts store is a single SQLite file (`data/users.db`). It is deliberately small
+and local: it is not OAuth, not email-verified, and not a replacement for a managed
+identity provider. What it does fix is the previous model, where one leaked string
+granted access to every other person's uploads.
 
 ## What is included
 
