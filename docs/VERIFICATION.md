@@ -298,6 +298,44 @@ Verified against **PostgreSQL 16.2** on this machine, not only reviewed:
   the Studio's weights banner with `Generate` disabled, and 0 px mobile overflow. No page
   errors.
 
+## Follow-up: local mode pinned, after the hosted work
+
+The hosted path added a Postgres backend and a capability gate. This is the other
+half of that switch: proof, and a guard, that a laptop is still a laptop.
+
+Verified on this machine, on the current code:
+
+- `/api/status` → `deployment: {hosted: false, database: sqlite, blob: disk,
+  diffusion: true, live_search: true, camera: true}`.
+- **A real GPU render.** The full browser journey (saved catalogue → garment →
+  person upload → garment extraction → auto mask → generate) against the real
+  CatVTON engine: a 600×853 output and the "Try-on complete" toast. Rendered twice,
+  before and after the storage change below.
+- **A real storefront scan.** `mode: live`, `used_live: true`, 6 products fetched
+  from No Nasties. Not downgraded to the saved catalogue.
+- `scripts/doctor.py` → `cuda_kernel_ok: true`, `ready_for_gpu_trial: true`,
+  torch 2.7.1+cu128.
+
+Two parity fixes came out of checking:
+
+- `Storage.image()` now applies exactly what `load_rgb()` did — EXIF orientation,
+  transparency flattened onto white — so moving the asset bytes between a directory
+  and a database cannot change a pixel that reaches the model. `tests/test_local_mode.py`
+  asserts the two are identical pixel for pixel.
+- `scripts/doctor.py` reports the OpenCV distribution that is actually installed
+  (the desktop build or the headless one the server uses) instead of claiming
+  "NOT INSTALLED" for whichever is missing.
+
+`tests/test_local_mode.py` (6 tests, no GPU needed) pins the decision rather than the
+hardware: no `DATABASE_URL` means sqlite, disk blobs, every capability available, a
+render accepted rather than refused, `scrape_if_empty` passed through untouched, and
+the operator's assets still in `data/assets`.
+
+**238 passed, 8 skipped** on SQLite; **246 passed** with PostgreSQL 16.2.
+
+Still not verified: a physical camera device. The capability is reported and the
+routes answer, but no camera was opened during this run.
+
 ## Follow-up: Google sign-in
 
 **240 tests pass against PostgreSQL 16.2**, 232 + 8 skipped without it (23 of them new
