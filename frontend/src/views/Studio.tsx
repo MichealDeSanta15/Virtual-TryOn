@@ -38,6 +38,12 @@ export function Studio() {
   const [maskKey, setMaskKey] = useState<string | null>(null);
   const [compare, setCompare] = useState(50);
 
+  // The engine reports whether the diffusion weights are on disk. Until they
+  // are, the Studio cannot render anything, so it says so rather than offering a
+  // button whose only outcome is an error.
+  const status = useStore(s => s.status);
+  const weightsMissing = Boolean(status) && status?.models_present === false;
+
   const pollRef = useRef<number | undefined>(undefined);
 
   /** Pull in the product the user clicked in Discover. */
@@ -167,6 +173,23 @@ export function Studio() {
         </div>
         <StepRail step={step} />
       </header>
+
+      {weightsMissing && (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 text-xs leading-relaxed text-amber-100/85">
+          <p className="mb-1 font-semibold uppercase tracking-wider text-amber-200/90">
+            Diffusion weights are not installed on this machine
+          </p>
+          <p>
+            The mirror and the catalogue work without them, because the pose model runs in
+            your browser. Rendering here needs the CatVTON weights: run{' '}
+            <code className="rounded bg-black/30 px-1 py-0.5">
+              python scripts/download_models.py --accept-research-licenses
+            </code>{' '}
+            and restart the service. Nothing will be generated until then — this page does
+            not fake a result.
+          </p>
+        </div>
+      )}
 
       <div className="grid gap-5 lg:grid-cols-[1fr_360px]">
         <div className="space-y-5">
@@ -302,7 +325,8 @@ export function Studio() {
                 </label>
 
                 <button className="btn-primary w-full"
-                        disabled={Boolean(busy) || !reviewed || !maskReady || !garmentId}
+                        disabled={Boolean(busy) || !reviewed || !maskReady || !garmentId
+                                  || weightsMissing}
                         onClick={() => void generate()}>
                   {job && job.state !== 'done' ? 'Rendering…' : 'Generate try-on'}
                 </button>
