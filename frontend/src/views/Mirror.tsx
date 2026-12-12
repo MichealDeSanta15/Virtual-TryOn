@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { detect, disposePose, loadPose } from '../ar/pose';
+import { detect, disposePose, loadPose, poseEngine } from '../ar/pose';
 import { GarmentRenderer } from '../ar/renderer';
 import { matteGarment } from '../ar/matte';
 import {
@@ -317,8 +317,14 @@ function StatusPill({ status, fps }: { status: Status; fps: number }) {
   const tone = status === 'tracking' ? 'border-lime/50 text-lime'
     : status === 'error' ? 'border-red-500/40 text-red-200'
     : 'border-line text-muted';
+  // Which backend is inferring the pose. Worth surfacing: on a machine without
+  // GPU acceleration the pose rate drops, and this explains why.
+  const engine = poseEngine();
   return (
-    <span className={`rounded-full border px-3 py-1.5 text-[11px] ${tone}`}>{label}</span>
+    <span className={`rounded-full border px-3 py-1.5 text-[11px] ${tone}`}
+          title={engine ? `Pose backend: ${engine}` : undefined}>
+      {label}
+    </span>
   );
 }
 
