@@ -217,14 +217,14 @@ class CatVTONPipeline:
         # Safety Check
         if not self.skip_safety_check:
             self._activate_stage("safety")
-            current_script_directory = os.path.dirname(os.path.realpath(__file__))
-            nsfw_image = os.path.join(os.path.dirname(current_script_directory), 'resource', 'img', 'NSFW.jpg')
-            nsfw_image = PIL.Image.open(nsfw_image).resize(image[0].size)
             image_np = np.array(image)
             _, has_nsfw_concept = self.run_safety_checker(image=image_np)
-            for i, not_safe in enumerate(has_nsfw_concept):
-                if not_safe:
-                    image[i] = nsfw_image
+            if any(has_nsfw_concept or []):
+                # Never substitute a placeholder image here. Doing so let a
+                # refused render be reported as a finished try-on; a caller can
+                # only be honest if it is told the render was rejected.
+                raise RuntimeError('The safety filter rejected this render, so no '
+                                   'image was produced.')
         return image
 
 
@@ -338,12 +338,12 @@ class CatVTONPix2PixPipeline(CatVTONPipeline):
         # Safety Check
         if not self.skip_safety_check:
             self._activate_stage("safety")
-            current_script_directory = os.path.dirname(os.path.realpath(__file__))
-            nsfw_image = os.path.join(os.path.dirname(current_script_directory), 'resource', 'img', 'NSFW.jpg')
-            nsfw_image = PIL.Image.open(nsfw_image).resize(image[0].size)
             image_np = np.array(image)
             _, has_nsfw_concept = self.run_safety_checker(image=image_np)
-            for i, not_safe in enumerate(has_nsfw_concept):
-                if not_safe:
-                    image[i] = nsfw_image
+            if any(has_nsfw_concept or []):
+                # Never substitute a placeholder image here. Doing so let a
+                # refused render be reported as a finished try-on; a caller can
+                # only be honest if it is told the render was rejected.
+                raise RuntimeError('The safety filter rejected this render, so no '
+                                   'image was produced.')
         return image
