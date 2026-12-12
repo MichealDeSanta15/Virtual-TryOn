@@ -102,7 +102,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
             </span>
           </button>
 
-          <nav className="ml-auto flex items-center gap-1" aria-label="Main">
+          <nav className="ml-auto flex min-w-0 items-center gap-1" aria-label="Main">
             {NAV.map(item => {
               const active = route === item.id;
               return (
@@ -110,7 +110,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
                   key={item.id}
                   onClick={() => navigate(item.id)}
                   aria-current={active ? 'page' : undefined}
-                  className={`relative rounded-full px-3.5 py-2 text-sm transition-colors
+                  className={`relative whitespace-nowrap rounded-full px-2.5 py-2 text-[13px]
+                    transition-colors sm:px-3.5 sm:text-sm
                     ${active ? 'text-ink' : 'text-muted hover:text-bone'}`}
                 >
                   {active && (
