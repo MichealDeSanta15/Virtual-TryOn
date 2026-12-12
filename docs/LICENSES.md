@@ -15,8 +15,10 @@ by the CatVTON authors (Zheng-Chong/CatVTON upstream project), ICLR 2025.
 - Copied files: model/pipeline.py, model/utils.py, model/attn_processor.py, utils.py,
   the upstream NSFW replacement image and license.
 - Original hashes and commit: `docs/upstream.json`.
-- Modifications: namespaced imports and configurable local VAE path; these modifications
-  are marked in the manifest. Other wrapper/UI/test files are new integration work.
+- Modifications: namespaced imports and configurable local VAE path; the NSFW
+  placeholder image is retained for attribution but is no longer substituted into
+  output — a rejected render raises and the job fails. These modifications are
+  recorded in the manifest. Other wrapper/UI/test files are new integration work.
 
 The new integration is provided under the same CC BY-NC-SA 4.0 terms. Retain attribution,
 indicate modifications, and follow ShareAlike/NonCommercial terms when redistributing.

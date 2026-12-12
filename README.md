@@ -30,6 +30,58 @@ controls and a 576×768/35-step Dress detail preset are available.
 > pairing and visual realism still require validation on your machine. No fabricated
 > try-on images or synthetic performance claims are included.
 
+## Three speeds, one service
+
+The product answers the same question — *what would this look like on me?* — at three
+latencies, and each one is honest about what it is.
+
+| Mode | Latency measured here | What produces the pixels |
+| --- | --- | --- |
+| **Mirror** (`/mirror`, browser) | render at display rate; pose up to 30 Hz | MediaPipe pose in a Web Worker warps the garment through a 12×18 mesh with a small WebGL shader. 2D, not cloth physics. |
+| **Studio** (`/studio`, your GPU) | 20–35 s per still | CatVTON garment-conditioned diffusion, draft 384×512/20 → quality 768×1024/50. |
+| **Showcase** (Discover hero) | animation frame | Three.js, no inference. |
+
+Two properties hold across all three:
+
+* **Nothing leaves the device.** The pose model, the WASM runtime and the fonts are
+  served by this service, so the mirror works on a trusted LAN with no internet. A test
+  fails the build if any bundle, stylesheet or font loads from a third-party host.
+* **A failure is reported, never papered over.** There is no mock engine, no pasted
+  clothing and no placeholder image. If the GPU, the weights or the moderation model
+  says no, the job fails with a message that names the reason.
+
+Details worth knowing:
+
+* **Pose inference runs off the main thread.** It was measured pinning the mirror to
+  5 fps; moving it into a classic Web Worker (MediaPipe loads its WASM with
+  `importScripts`, which module workers refuse) put the app's own frame work at
+  4–14 ms. A slow device now pays with pose rate, not frame rate.
+* **Garments are cut out of their product photo.** Store images are shot on white;
+  drawing one straight onto the body quad renders a white card floating over the
+  person. The matte flood-fills the backdrop from the border, so a white stripe printed
+  inside the garment survives, then crops to the content box.
+* **The moderation model scores the composited image**, not the raw diffusion decode.
+  The raw decode is letterboxed and un-composited and was measured clearing the
+  decision boundary by 0.003 on a benign try-on — which produced a rejected render that
+  used to be shipped as a success.
+
+## What public hosting still needs
+
+The mirror and the catalogue are pure browser + static assets: they can be hosted on
+any free static host. The Studio needs an NVIDIA GPU, which is not free at any useful
+size, so a public deployment is really two pieces:
+
+1. **Web tier** — static bundle plus the small catalog/search API. No GPU, no secrets
+   beyond a session token.
+2. **Studio tier** — your own machine, reached over HTTPS.
+
+The service authenticates with a single bearer token (`EDGEAI_TOKEN`) printed at
+startup and paired in the browser through `sessionStorage`. That is a personal-appliance
+model: one owner, one box. **It is not multi-user auth.** Before opening the Studio to
+strangers you need real accounts (per-user storage, password hashing or an OAuth
+provider, per-user rate limits) — the token grants full studio access to anyone who
+holds it, including the ability to read other sessions' assets.
+
 ## What is included
 
 - A browser phone publisher and **aiortc WebRTC receiver**, with no public STUN/TURN.
@@ -123,6 +175,11 @@ See [architecture and limitations](docs/ARCHITECTURE.md).
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
+GitHub Actions runs the same suite on every push (`.github/workflows/ci.yml`): it
+type-checks and builds the frontend first, then runs the tests, because several of them
+assert against the built bundle rather than the source. The suite is CPU-only; the GPU
+path is covered by `scripts/doctor.py` and `scripts/tryon.py` on real hardware.
+
 See [verification report](docs/VERIFICATION.md) for precisely what was and was not tested.
 The test-only engine double exists exclusively under `tests/`, never in the application.
 
@@ -132,18 +189,23 @@ The test-only engine double exists exclusively under `tests/`, never in the appl
 main.py                     local service entry point
 camera_receiver.py          compatible camera imports
 tryon_engine.py             direct Python integration API
+frontend/                   Vite + React + Three.js UI (built into edgeai/web/dist)
+frontend/src/ar/            pose worker, garment matte, 2D warp, WebGL compositor
+clothing_pipeline/          18-store registry, scraper, filters, FX, attribute scoring
 edgeai/camera.py             thread-safe latest frame + OpenCV reconnect
 edgeai/webrtc.py             WebRTC video receiver
-edgeai/engine.py             actual CatVTON inference and postprocessing
+edgeai/engine.py             actual CatVTON inference, moderation and postprocessing
+edgeai/catalog.py            catalogue service: search, product images, looks
 edgeai/masking.py            category-aware parsing + protected regions
 edgeai/imaging.py            reversible geometry and exact outside-mask preservation
 edgeai/worker.py             one active / one pending job and status
-edgeai/server.py             authenticated local HTTP API
+edgeai/memory.py             whole-model phase placement for an 8 GB GPU
+edgeai/server.py             authenticated local HTTP API + SPA hosting
 edgeai/client.py             teammate HTTP client
-edgeai/web/                  testing studio + phone publisher
+edgeai/web/                  built SPA, vendored pose model/WASM, phone publisher
 edgeai/vendor/catvton/       minimal attributed upstream inference implementation
 examples/                   Qt bridge, scraper contract, direct API example
-scripts/                    Windows setup, model download, doctor, benchmark, pose
+scripts/                    Windows setup, model download, doctor, benchmark, vendors
 models.lock.json            pinned model revisions and selected files
 ```
 

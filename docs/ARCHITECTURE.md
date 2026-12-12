@@ -39,7 +39,10 @@ outside an approved edit region—not a product cutout.
 The upstream implementation is taken from the pinned commit in `upstream.json`.
 The minimal copied inference files preserve upstream licensing and attribution. Changes:
 absolute imports are namespaced; a local VAE path is accepted to remove hidden runtime
-model downloading. Runtime safety checking is retained.
+model downloading; and a render the safety checker rejects now raises instead of being
+replaced by the bundled placeholder image. Safety checking itself is retained — it runs
+in the engine, against the composited image the user would see, and a rejection fails
+the job.
 
 ## What "wrapped on the body" means here
 

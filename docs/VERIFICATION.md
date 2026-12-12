@@ -172,3 +172,50 @@ passed. Compileall and both JS syntax checks passed.
 No new GPU diffusion/Windows execution or dress-fidelity test was performed. See
 `GARMENT_AND_DRESS_FIX.md` and `garment-preparation-verification.json`. The source
 reference/editor images used in testing are not included in the source archives.
+
+
+## Follow-up: AR mirror, live catalog and end-to-end GPU verification
+
+**163 tests pass.** This build ran the RTX 5060 Laptop GPU path for real, so several
+items in "Not executed / not verified" above are now executed for this machine only —
+they remain unverified on other hardware.
+
+Executed:
+
+- **Diffusion on hardware.** CatVTON draft (384×512, 20 steps) on a 600×853 portrait:
+  19.7 s diffusion, 26.1 s total, 1.81 GB peak allocated in `staged` mode. Output
+  inspected visually: the selected garment is rendered on the subject with the
+  background, face, hands and trousers preserved. Balanced and quality presets were not
+  run to completion.
+- **Garment extraction.** The CPU clothes parser produced a clean garment-only cutout
+  (32.15% of source pixels retained) with a review warning, and category binding was
+  enforced by the API on submission.
+- **AR mirror in a real browser.** MediaPipe pose, 33 landmarks per frame, in a Web
+  Worker. Zero third-party requests (model and WASM served by the service). The garment
+  is cut out of its product photo, warped to the shoulder/hip quad and shaded, and the
+  composited canvas was checked visually.
+- **Mirror performance.** Pose inference on the main thread pinned the mirror to **5 fps**
+  with the same WebGL path; blocking the pose assets restored **61 fps**; the app's own
+  animation-frame callback measured **p50 6.1 ms / max 13.5 ms**, so the drawing was
+  never the bottleneck. After moving detection into a worker, frame callbacks were
+  **p50 4.7 ms / max 13.8 ms** and the render ran at display rate.
+
+Defects found and fixed during this verification:
+
+- **Every rejected render was shipped as a success.** The upstream safety checker
+  replaced a flagged image with an `NSFW.jpg` placeholder and returned normally, so the
+  studio displayed "Try-on complete" above that card. A benign shirt try-on reproduced
+  it: the raw latent decode cleared the decision boundary by **+0.0039**, while the
+  composited image scored **−0.0137**. bfloat16 versus float32 changed nothing, so it
+  was not a precision bug. Moderation now scores the composited image in the engine and
+  raises; the job fails with a message that names the safety filter.
+- **Garments rendered as white cards.** Catalog photos are shot on white, so drawing one
+  onto the body quad produced a white rectangle. Fixed with a border flood-fill matte
+  plus content crop.
+
+Still not verified:
+
+- Multi-user authentication; the service still uses one shared bearer token.
+- Browsers other than Chromium, physical phones, HTTPS certificate trust.
+- Diffusion quality on lower-body garments and dresses, and the balanced/quality presets.
+- Timing on any GPU other than this laptop RTX 5060, and thermal throttling over long runs.
