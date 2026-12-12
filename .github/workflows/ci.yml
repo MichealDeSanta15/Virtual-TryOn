@@ -54,3 +54,58 @@ jobs:
         # down must not turn a green build red, but the log says which one.
         continue-on-error: true
         run: python scripts/verify_sources.py
+
+  # The deploy artefact is a Dockerfile, so it is built on every push rather
+  # than promised in a doc. This runs the image with no GPU and no weights and
+  # checks it is honest about that, then exercises the account path end to end.
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the web-tier image
+        run: docker build -t form-tryon .
+
+      - name: Boot it and check the contract
+        run: |
+          docker run -d --name form -p 8000:8000 \
+            -e EDGEAI_TOKEN=ci-operator-token-123456 \
+            -e EDGEAI_ALLOW_SIGNUP=1 \
+            -v /tmp/form-data:/data \
+            form-tryon
+          for i in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:8000/health >/dev/null; then break; fi
+            sleep 2
+          done
+          echo "--- health ---"
+          curl -fsS http://127.0.0.1:8000/health
+          echo
+          echo "--- signed out: status must be refused, config must be public ---"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/api/status)" = "401"
+          curl -fsS http://127.0.0.1:8000/api/auth/config
+          echo
+          echo "--- no weights: the status must say so, not pretend ---"
+          curl -fsS -H 'Authorization: Bearer ci-operator-token-123456' \
+            http://127.0.0.1:8000/api/status | tee /tmp/status.json
+          python - <<'PY'
+          import json
+          s = json.load(open('/tmp/status.json'))
+          assert s['models_present'] is False, s
+          assert s['identity']['kind'] == 'operator', s
+          print('honest about missing weights')
+          PY
+          echo "--- register, then read identity back ---"
+          TOKEN=$(curl -fsS -X POST http://127.0.0.1:8000/api/auth/register \
+            -H 'Content-Type: application/json' \
+            -d '{"email":"ci@example.com","password":"correct horse battery","name":"CI"}' \
+            | python -c 'import json,sys;print(json.load(sys.stdin)["token"])')
+          curl -fsS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8000/api/auth/me
+          echo
+          echo "--- logout revokes the session it was given ---"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+            -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8000/api/auth/logout)" = "200"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
+            http://127.0.0.1:8000/api/auth/me)" = "401"
+          echo "session revoked on logout"
+          docker logs form | tail -20
+          docker rm -f form

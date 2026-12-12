@@ -72,15 +72,18 @@ Details worth knowing:
   decision boundary by 0.003 on a benign try-on — which produced a rejected render that
   used to be shipped as a success.
 
-## What public hosting still needs
+## Public hosting
 
-The mirror and the catalogue are pure browser + static assets: they can be hosted on
-any free static host. The Studio needs an NVIDIA GPU, which is not free at any useful
-size, so a public deployment is really two pieces:
+The mirror and the catalogue are pure browser + static assets. The Studio needs an
+NVIDIA GPU, which is not free at any useful size, so a public deployment is really two
+pieces:
 
-1. **Web tier** — static bundle plus the small catalog/search API. No GPU, no secrets
-   beyond a session token.
+1. **Web tier** — the bundle plus the catalog and account API, as a container. No GPU.
 2. **Studio tier** — your own machine, reached over HTTPS.
+
+`Dockerfile` builds the web tier, and CI builds and boots it on every push so the
+artifact cannot rot. `docs/DEPLOY.md` has the environment table, the hosts that
+actually work on a free plan, and what is still missing before strangers arrive.
 
 There are two credentials:
 

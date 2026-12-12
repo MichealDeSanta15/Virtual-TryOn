@@ -1,0 +1,17 @@
+# Build context hygiene. The image needs source only: weights, catalogues,
+# user uploads and the virtualenv must never be baked in.
+.git
+.github
+.venv
+.pytest_cache
+**/__pycache__
+**/*.pyc
+models/
+data/
+frontend/node_modules/
+edgeai_tryon.egg-info/
+*.pem
+*.key
+docs/
+examples/
+tests/
